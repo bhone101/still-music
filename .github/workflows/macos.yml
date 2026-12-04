@@ -1,46 +1,42 @@
-name: macOS build and checks
+name: Stage Still Music 0.3.0 assets
+
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    branches: ["codex/still-0.3.0-assets"]
+
 permissions:
-  contents: read
-concurrency:
-  group: macos-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  actions: read
+  contents: write
+
 jobs:
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: d780ddf74b1a8bf179eea745fdd718a4a74a5531
+      RELEASE_TAG: v0.3.0
+      DESKTOP_RUN: "47312386515"
+      MACOS_RUN: "47312386427"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify toolchain
+      - name: Confirm release draft and native build revisions
         run: |
-          swift --version
-          cmake --version
-      - name: Run offline checks
-        run: bash scripts/check.sh
-      - name: Build and verify signed app
-        run: bash scripts/build-app.sh
-      - name: Build and verify disk image
-        run: bash scripts/build-dmg.sh --skip-build
-      - name: Verify source packaging
-        run: bash scripts/package-source.sh
-      - name: Ensure builds leave source unchanged
-        run: git diff --exit-code
-      - name: Upload verified disk image
-        uses: actions/upload-artifact@v7
-        with:
-          name: Still-Music-${{ runner.arch }}
-          path: |
-            build/Still-Music-*.dmg
-            build/Still-Music-*.dmg.sha256
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
+          test "$(gh release view "$RELEASE_TAG" --json targetCommitish,isDraft,isPrerelease --jq 'select(.isDraft and .isPrerelease) | .targetCommitish')" = "$SOURCE_SHA"
+          for build in "$DESKTOP_RUN" "$MACOS_RUN"; do
+            test "$(gh run view "$build" --json headSha --jq .headSha)" = "$SOURCE_SHA"
+          done
+      - name: Collect Windows and Linux assets
+        run: |
+          gh run watch "$DESKTOP_RUN" --interval 20 --exit-status
+          gh run download "$DESKTOP_RUN" --dir .build/release-0.3.0/native-desktop
+      - name: Collect macOS assets
+        run: |
+          gh run watch "$MACOS_RUN" --interval 20 --exit-status
+          gh run download "$MACOS_RUN" --dir .build/release-0.3.0/native-macos
+      - name: Verify and attach release assets
+        run: |
+          python3 scripts/stage-preview-assets.py
+          gh release upload "$RELEASE_TAG" .build/release-0.3.0/assets/*
