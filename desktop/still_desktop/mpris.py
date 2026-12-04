@@ -3,7 +3,7 @@
 import hashlib
 from pathlib import Path
 
-from PySide6.QtCore import ClassInfo, QMetaType, QObject, Property, Signal, Slot
+from PySide6.QtCore import ClassInfo, QObject, Property, Signal, Slot
 from PySide6.QtDBus import QDBusAbstractAdaptor, QDBusArgument, QDBusConnection, QDBusMessage, QDBusObjectPath
 
 from .library import artists
@@ -14,11 +14,9 @@ PLAYER_INTERFACE = "org.mpris.MediaPlayer2.Player"
 
 
 def string_array(items):
+    # PySide writes QStringList as a complete D-Bus array.
     argument = QDBusArgument()
-    argument.beginArray(QMetaType.Type.QString.value)
-    for item in items:
-        argument << item
-    argument.endArray()
+    argument << list(items)
     return argument
 
 

@@ -9,6 +9,7 @@ public final class StreamingAudio: @unchecked Sendable {
     private let pipe = Pipe()
     private let worker = DispatchQueue(label: "Still.decoder-reader", qos: .userInitiated)
     private let errorDrain = DispatchGroup()
+    private let processExit = DispatchGroup()
     private let lock = NSLock()
     private var reportedError = false
     private var cancelled = false
@@ -40,7 +41,16 @@ public final class StreamingAudio: @unchecked Sendable {
         } else {
             process.standardError = FileHandle.nullDevice
         }
-        try process.run()
+        let exit = processExit
+        exit.enter()
+        process.terminationHandler = { _ in exit.leave() }
+        do {
+            try process.run()
+        } catch {
+            process.terminationHandler = nil
+            exit.leave()
+            throw error
+        }
         try? pipe.fileHandleForWriting.close()
         if let errorPipe {
             try? errorPipe.fileHandleForWriting.close()
@@ -99,7 +109,8 @@ public final class StreamingAudio: @unchecked Sendable {
                             self.lock.unlock()
                             self.cancel()
                         }
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+                        let deadline = DispatchTime.now() + 15
+                        DispatchQueue.global().asyncAfter(deadline: deadline, execute: timeout)
                         defer { timeout.cancel() }
                         while data.count < wanted {
                             let chunk =
@@ -118,8 +129,20 @@ public final class StreamingAudio: @unchecked Sendable {
                         }
                         if stopped { throw CancellationError() }
                         guard !data.isEmpty else {
-                            self.process.waitUntilExit()
-                            self.errorDrain.wait()
+                            // Foundation's synchronous wait can stall on the reader's run loop
+                            // after a child launched on a Swift executor has exited.
+                            guard self.processExit.wait(timeout: deadline) == .success,
+                                self.errorDrain.wait(timeout: deadline) == .success
+                            else {
+                                self.cancel()
+                                throw NSError(
+                                    domain: "StillDecoder", code: 3,
+                                    userInfo: [NSLocalizedDescriptionKey: "The audio decoder stopped responding."])
+                            }
+                            self.lock.lock()
+                            let cancelled = self.cancelled
+                            self.lock.unlock()
+                            if cancelled { throw CancellationError() }
                             self.lock.lock()
                             let reportedError = self.reportedError
                             self.lock.unlock()
