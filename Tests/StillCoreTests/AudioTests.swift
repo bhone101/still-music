@@ -101,7 +101,8 @@ final class AudioTests {
             let shortFLAC = directory.appendingPathComponent("Short FLAC.m4a")
             try incompleteFLAC.write(to: shortFLAC)
             let shortFLACIssue = try await LibraryHealth.issue(for: shortFLAC)
-            XCTAssertEqual(shortFLACIssue, .incomplete)
+            // Core Audio can return EOF or an audio conversion error after the last packet.
+            XCTAssertTrue(shortFLACIssue == .incomplete || shortFLACIssue == .decodeInterrupted)
         }
 
         let check = Task { () -> LibraryHealth.Issue? in

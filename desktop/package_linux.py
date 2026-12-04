@@ -52,7 +52,8 @@ def prepare_app(options, destination):
 
 
 def archive_tree(path, files):
-    with tarfile.open(path, "w:gz", compresslevel=4) as archive:
+    # dpkg's extractor accepts GNU long names and rejects PAX extension headers.
+    with tarfile.open(path, "w:gz", format=tarfile.GNU_FORMAT, compresslevel=4) as archive:
         def owned(info):
             info.uid = info.gid = 0
             info.uname = info.gname = "root"
@@ -86,12 +87,14 @@ def package(options):
         bundle = stage / "still-music"
         prepare_app(options, bundle)
         archive_tree(options.output / (name + ".tar.gz"), [(bundle, "still-music")])
+        installed_size = sum(item.stat().st_size for item in bundle.rglob("*") if item.is_file())
         control = stage / "control"
         control.write_text(f"""Package: still-music
 Version: {options.version}
 Section: sound
 Priority: optional
 Architecture: {options.arch}
+Installed-Size: {(installed_size + 1023) // 1024}
 Maintainer: Still Music contributors
 Depends: {DEPENDENCIES}
 Description: Still Music local music player
