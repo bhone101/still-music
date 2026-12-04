@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — desktop preview (2026-12-04)
+
+- Add Windows x64 and Linux x64/ARM64 editions with the Still library, Now Playing, playlists, queue, lyrics and equalizer.
+- Add a 10-band equalizer, mono audio, text size, sleep timer, and refined playback and library controls on macOS.
+- Add smart playlists, Forgotten Favorites, Never Played, Recently Added, and Library Health scans.
+- Improve artist browsing, song selection, full-screen playback, and synced lyric scrolling on macOS.
+
 ## 0.2.0 — macOS preview (2026-11-07)
 
 - Add per-song permanent audio-file deletion with a warning showing the full path; retain the library entry if deletion fails.

@@ -1,27 +1,23 @@
-# Still Music for macOS
+# Still Music
 
-A small native music player for your own files, built with SwiftUI and AVFoundation.
+A local music player for your own files, with synced lyrics, playlists, queue editing and an equalizer.
 
 <img src="Resources/AppIcon.png" alt="Still Music: a blue ring with a white center dot" width="128">
 
-**Early preview.** This repository contains the macOS and Android app source. These downloads are preview builds, not stable 1.0 releases. Android is not a Google Play release.
+**Desktop preview 0.3.0.** See the [release notes and SHA-256 checksums](https://github.com/bhone101/still-music/releases/tag/v0.3.0).
 
-## Download for Mac
+## Downloads
 
-[![Download for Apple silicon](https://img.shields.io/badge/Download_DMG-Apple_silicon-4775B5?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.2.0/Still-Music-0.2.0-arm64.dmg)
-[![Download for Intel](https://img.shields.io/badge/Download_DMG-Intel_Mac-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.2.0/Still-Music-0.2.0-x86_64.dmg)
+| Platform | Download | Requirements |
+| --- | --- | --- |
+| macOS | [![Apple silicon DMG](https://img.shields.io/badge/DMG-Apple_silicon-4775B5?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-arm64.dmg) [![Intel Mac DMG](https://img.shields.io/badge/DMG-Intel_Mac-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-x86_64.dmg) | macOS 14 or later |
+| Windows | [![Windows x64 ZIP](https://img.shields.io/badge/ZIP-Windows_x64-1769AA?style=for-the-badge&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-windows-x64.zip) | Windows 10 or 11, x64. [Install libmpv for playback](desktop/README.md#install). |
+| Linux | [![Linux x64 DEB](https://img.shields.io/badge/DEB-AMD64-D24726?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-linux-amd64.deb) [![Linux ARM64 DEB](https://img.shields.io/badge/DEB-ARM64-D24726?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-linux-arm64.deb) | Ubuntu 24.04 or compatible. Portable archives are listed in the release. |
+| Android | [![Android preview APK](https://img.shields.io/badge/APK-Android_preview-278652?style=for-the-badge&logo=android&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.2.0/Still-Music-0.8.0-preview.apk) | Android 9 or later. Development-signed preview. |
 
-Requires **macOS 14 or later**. Choose Apple silicon for an M-series Mac or Intel for an Intel Mac; check **Apple menu → About This Mac** if unsure. [Release notes and checksums](https://github.com/bhone101/still-music/releases/tag/v0.2.0).
+**macOS:** Open the DMG and drag **Still Music** into **Applications**. The preview is ad-hoc signed and has no Apple notarization. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
-Open the DMG, drag **Still Music** into **Applications**, then eject the disk image and open the app from Applications.
-
-These preview builds are ad-hoc signed but **not Apple-notarized**, so macOS may block the first launch. If you trust the download, try opening it once, then use **System Settings → Privacy & Security → Open Anyway**. Follow [Apple's instructions](https://support.apple.com/en-us/102445); do not disable system security protections.
-
-## Download for Android
-
-[![Download Android preview](https://img.shields.io/badge/Download-Android_preview-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.2.0/Still-Music-0.8.0-preview.apk)
-
-Requires **Android 9 or later**. This preview APK is signed with a development key and is not a Google Play release. See [Android build and installation notes](android/README.md).
+**Windows and Linux:** See the [desktop installation guide](desktop/README.md) for audio setup, portable builds and source build instructions. The Windows ZIP is unsigned.
 
 ## What it does
 
@@ -91,13 +87,3 @@ Online lyrics sends search metadata to LRCLIB only when enabled or explicitly re
 
 Still Music's original code and repository artwork are released under the [MIT License](LICENSE).
 Bundled dependencies retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
-
-## 0.2.0 macOS source changes
-
-- Restores the full playback queue, including repeated songs, ordering and playback mode.
-- Edits song tags individually or in batches in FLAC, MP3 and M4A, with a field-by-field review before writing.
-- Searches MusicBrainz/Cover Art Archive for covers and embeds selected covers in FLAC, MP3 and M4A when enabled.
-- Plays Opus, Ogg Vorbis, APE and WavPack using the bundled offline decoder. Native formats keep their existing direct playback path. Extra-format source bit depth is not currently displayed. Playback streams through bounded memory buffers and warms the next song; extra-codec transitions are not guaranteed gapless.
-- Includes a Developer ID signing/notarization script; actual notarization requires signing credentials.
-
-The macOS 0.2.0 and Android 0.8.0 preview downloads are available from the [v0.2.0 release](https://github.com/bhone101/still-music/releases/tag/v0.2.0).

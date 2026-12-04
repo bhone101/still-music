@@ -26,6 +26,162 @@ final class AudioTests {
         }
     }
 
+    func testLocalDiscovery() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let old = now.addingTimeInterval(-31 * 86400)
+        var history = ListeningHistory()
+        history.record("/a.flac", at: old)
+        history.prune(at: now)
+        XCTAssertTrue(history.plays.isEmpty)
+        XCTAssertEqual(history.lastPlayed["/a.flac"], old)
+        let legacy = Data(#"{"plays":[{"trackID":"/b.flac","date":100}]}"#.utf8)
+        let migrated = try JSONDecoder().decode(ListeningHistory.self, from: legacy)
+        XCTAssertEqual(migrated.lastPlayed["/b.flac"], Date(timeIntervalSinceReferenceDate: 100))
+        func song(_ path: String, title: String = "Song", duration: Double = 120) -> Track {
+            let data = try! JSONSerialization.data(withJSONObject: ["url": URL(fileURLWithPath: path).absoluteString, "title": title, "artist": "Artist", "album": "Album", "duration": duration, "sampleRate": 44100, "bitDepth": 16, "codec": "FLAC", "genre": "Jazz"])
+            return try! JSONDecoder().decode(Track.self, from: data)
+        }
+        let tracks = [song("/a.flac"), song("/b.flac", duration: 121), song("/c.flac", title: "Other")]
+        XCTAssertEqual(LocalDiscovery.tracks(in: .neverPlayed, tracks: tracks, favorites: [], history: history).map(\.id), ["/b.flac", "/c.flac"])
+        XCTAssertEqual(LocalDiscovery.tracks(in: .forgottenFavorites, tracks: tracks, favorites: ["/a.flac", "/b.flac"], history: history, at: now).map(\.id), ["/b.flac", "/a.flac"])
+        history.record("/b.flac", at: now)
+        XCTAssertEqual(LocalDiscovery.tracks(in: .forgottenFavorites, tracks: tracks, favorites: ["/a.flac", "/b.flac"], history: history, at: now).map(\.id), ["/a.flac"])
+        XCTAssertEqual(LocalDiscovery.tracks(in: .recentlyAdded, tracks: tracks, favorites: [], history: history).map(\.id), ["/c.flac", "/b.flac", "/a.flac"])
+        var rules = SmartPlaylistRules()
+        rules.artist = "ART"
+        rules.genre = "jazz"
+        rules.favoritesOnly = true
+        rules.neverPlayedOnly = true
+        XCTAssertTrue(rules.matches(tracks[2], favorites: ["/c.flac"], history: history))
+        XCTAssertTrue(!rules.matches(tracks[1], favorites: ["/b.flac"], history: history))
+        XCTAssertTrue(!rules.matches(tracks[2], favorites: [], history: history))
+        var playlist = MusicPlaylist(name: "Unplayed jazz")
+        playlist.smartRules = rules
+        let restored = try JSONDecoder().decode(MusicPlaylist.self, from: JSONEncoder().encode(playlist))
+        XCTAssertEqual(restored.smartRules, rules)
+        let oldPlaylist = Data("{\"id\":\"\(UUID().uuidString)\",\"name\":\"Old\",\"trackIDs\":[]}".utf8)
+        XCTAssertTrue(try JSONDecoder().decode(MusicPlaylist.self, from: oldPlaylist).smartRules == nil)
+        history.reconcilePaths(["/a.flac": "/moved.flac"])
+        XCTAssertEqual(history.lastPlayed["/moved.flac"], old)
+        XCTAssertTrue(history.lastPlayed["/a.flac"] == nil)
+        let savedHistory = try JSONDecoder().decode(ListeningHistory.self, from: JSONEncoder().encode(history))
+        XCTAssertEqual(savedHistory.lastPlayed, history.lastPlayed)
+    }
+
+    func testAudioFileHealth() async throws {
+        let playable = try makeWAV(name: "Healthy song", rate: 96_000)
+        let healthyIssue = try await LibraryHealth.issue(for: playable)
+        XCTAssertEqual(healthyIssue, nil)
+
+        let missing = directory.appendingPathComponent("Missing.wav")
+        let missingIssue = try await LibraryHealth.issue(for: missing)
+        XCTAssertEqual(missingIssue, .unavailable)
+
+        let invalid = directory.appendingPathComponent("Invalid.wav")
+        try Data("This is not audio".utf8).write(to: invalid)
+        let invalidIssue = try await LibraryHealth.issue(for: invalid)
+        XCTAssertEqual(invalidIssue, .unreadableAudio)
+
+        let truncated = directory.appendingPathComponent("Truncated.wav")
+        try Data(contentsOf: playable).dropLast(4096).write(to: truncated)
+        let truncatedIssue = try await LibraryHealth.issue(for: truncated)
+        XCTAssertEqual(truncatedIssue, .incomplete)
+
+        // Synthetic silence with 7,657 frames. Core Audio rounds the last FLAC block
+        // up to 4,096 frames when this fragmented MP4 is opened.
+        let partialFLAC = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/partial-flac-block.m4a")
+        let partialIssue = try await LibraryHealth.issue(for: partialFLAC)
+        XCTAssertEqual(partialIssue, nil)
+        if try ExtendedAudio.readyFile(partialFLAC).length == 8192 {
+            var incompleteFLAC = try Data(contentsOf: partialFLAC)
+            let cookieType = try XCTUnwrap(incompleteFLAC.range(of: Data("dfLa".utf8)))
+            // Declare one more sample while leaving the audio packets untouched.
+            incompleteFLAC[cookieType.lowerBound + 29] += 1
+            let shortFLAC = directory.appendingPathComponent("Short FLAC.m4a")
+            try incompleteFLAC.write(to: shortFLAC)
+            let shortFLACIssue = try await LibraryHealth.issue(for: shortFLAC)
+            XCTAssertEqual(shortFLACIssue, .incomplete)
+        }
+
+        let check = Task { () -> LibraryHealth.Issue? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await LibraryHealth.issue(for: playable)
+        }
+        do {
+            _ = try await check.value
+            XCTAssertTrue(false)
+        } catch is CancellationError {}
+
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Vendor/taglib-2.2.1/tests/data")
+        for name in ["correctness_gain_silent_output.opus", "test.ogg", "mac-399.ape", "click.wv"] {
+            let issue = try await LibraryHealth.issue(for: fixtures.appendingPathComponent(name))
+            XCTAssertEqual(issue, nil)
+        }
+
+        let opus = fixtures.appendingPathComponent("correctness_gain_silent_output.opus")
+        var damaged = try Data(contentsOf: opus)
+        let middle = damaged.count / 2
+        damaged.replaceSubrange(middle..<(middle + 64), with: Data(repeating: 0, count: 64))
+        let damagedOpus = directory.appendingPathComponent("Damaged.opus")
+        try damaged.write(to: damagedOpus)
+        let damageIssue = try await LibraryHealth.issue(for: damagedOpus)
+        XCTAssertEqual(damageIssue, .unreadableAudio)
+    }
+
+    func testLibraryHealthScanCache() async throws {
+        let first = try makeWAV(name: "First health check")
+        let second = try makeWAV(name: "Second health check")
+        let tracks = try await [Track.read(first), Track.read(second)]
+        let cache = directory.appendingPathComponent("health-cache.json")
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: first.path)
+
+        let initial = try await LibraryHealthScanner(cacheURL: cache).scan(tracks)
+        XCTAssertEqual(initial.progress.checked, 2)
+        XCTAssertEqual(initial.progress.reused, 0)
+        XCTAssertTrue(initial.findings.isEmpty)
+
+        let scanner = LibraryHealthScanner(cacheURL: cache)
+        let repeatScan = try await scanner.scan(tracks)
+        XCTAssertEqual(repeatScan.progress.reused, 2)
+        try FileManager.default.setAttributes([.modificationDate: modified.addingTimeInterval(1)], ofItemAtPath: second.path)
+        let changedDate = try await scanner.scan(tracks)
+        XCTAssertEqual(changedDate.progress.reused, 1)
+        XCTAssertTrue(changedDate.findings.isEmpty)
+        let full = try await scanner.scan(tracks, fullRescan: true)
+        XCTAssertEqual(full.progress.checked, 2)
+        XCTAssertEqual(full.progress.reused, 0)
+        XCTAssertTrue(full.findings.isEmpty)
+
+        // Replacing a file at the same path invalidates its result even when size and date match.
+        let bytes = try Data(contentsOf: first)
+        try Data(repeating: 0, count: bytes.count).write(to: first, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: first.path)
+        let damaged = try await scanner.scan(tracks)
+        XCTAssertEqual(damaged.progress.reused, 1)
+        XCTAssertEqual(damaged.findings.map(\.id), [first.path])
+        XCTAssertEqual(damaged.findings.first?.issue, .unreadableAudio)
+
+        try bytes.write(to: first, options: .atomic)
+        try FileManager.default.removeItem(at: second)
+        let repaired = try await scanner.scan(tracks)
+        XCTAssertEqual(repaired.progress.reused, 0)
+        XCTAssertEqual(repaired.findings.map(\.id), [second.path])
+        XCTAssertEqual(repaired.findings.first?.issue, .unavailable)
+
+        do {
+            _ = try await scanner.scan(tracks, fullRescan: true) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            XCTAssertTrue(false)
+        } catch is CancellationError {}
+        let afterCancellation = try await scanner.scan(tracks)
+        XCTAssertEqual(afterCancellation.progress.checked, 2)
+        XCTAssertEqual(afterCancellation.findings.map(\.id), [second.path])
+    }
+
     func testOnRepeat() throws {
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         var history = ListeningHistory()
@@ -357,6 +513,7 @@ final class AudioTests {
         }
         let moved = try at(movedURL)
         XCTAssertEqual(LibraryReconciliation.replacements(in: [original, moved]), [original.id: moved.id])
+        XCTAssertTrue(LibraryReconciliation.inspect([original, moved]).deletedIDs.isEmpty)
         try FileManager.default.moveItem(at: movedURL, to: originalURL)
         XCTAssertEqual(LibraryReconciliation.replacements(in: [original, moved]), [moved.id: original.id])
         XCTAssertEqual(LibraryReconciliation.replacements(in: [moved]), [:])
@@ -373,6 +530,23 @@ final class AudioTests {
         XCTAssertEqual(queue.current?.id, occurrence)
         XCTAssertEqual(queue.current?.trackID, original.id)
         XCTAssertEqual(queue.upcoming.count, 1)
+    }
+
+    func testExternallyDeletedLibraryFiles() async throws {
+        let url = try makeWAV(name: "ExternalDeletion")
+        let track = try await Track.read(url)
+        XCTAssertTrue(LibraryReconciliation.inspect([track]).deletedIDs.isEmpty)
+        try FileManager.default.removeItem(at: url)
+        let deleted = LibraryReconciliation.inspect([track])
+        XCTAssertEqual(deleted.deletedIDs, [track.id])
+        XCTAssertTrue(deleted.replacements.isEmpty)
+        // A restored file must survive the next scan (no cached URL resource values).
+        _ = try makeWAV(name: "ExternalDeletion")
+        XCTAssertTrue(LibraryReconciliation.inspect([track]).deletedIDs.isEmpty)
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(track)) as! [String: Any]
+        object["url"] = URL(fileURLWithPath: "/Volumes/StillChecks-\(UUID())/Offline.wav").absoluteString
+        let offline = try JSONDecoder().decode(Track.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(LibraryReconciliation.inspect([offline]).deletedIDs.isEmpty)
     }
 
     @MainActor func testEngineRendering() async throws {
@@ -397,14 +571,79 @@ final class AudioTests {
         }
         // Seek and stop invalidate the prior scheduled segment; neither changes hardware.
         try player.play(from: 0.1)
+        let successor = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        XCTAssertTrue(player.preload(successor, id: UUID()))
+        var boundaryCallbacks = 0
+        player.onAdvance = { _ in boundaryCallbacks += 1 }
+        player.onCompletion = { boundaryCallbacks += 1 }
         XCTAssertEqual(try engine.renderOffline(512, to: rendered), .success)
-        player.stop()
+        // The sleep handler uses this synchronous stop while a successor is queued.
+        let playback: any AudioPlayback = player
+        playback.stop()
         XCTAssertEqual(engine.isRunning, false)
+        XCTAssertTrue(player.upcomingEntryID == nil)
+        XCTAssertTrue(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.allSatisfy { !$0.isPlaying })
         try await player.playWithFade(from: 0)
+        XCTAssertEqual(boundaryCallbacks, 0)
         XCTAssertEqual(engine.mainMixerNode.outputVolume, 1)
         await player.fadeOutAndStop()
         XCTAssertEqual(engine.mainMixerNode.outputVolume, 0)
         XCTAssertEqual(engine.isRunning, false)
+    }
+
+    @MainActor func testMonoAudioMix() async throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        samples.frameLength = 512
+        let segments: [(Float, Float)] = [(0.8, 0), (0, -0.6), (0.8, 0.8), (0.8, -0.8)]
+        for (index, (left, right)) in segments.enumerated() {
+            let start = index * 128
+            samples.floatChannelData![0].advanced(by: start).update(repeating: left, count: 128)
+            samples.floatChannelData![1].advanced(by: start).update(repeating: right, count: 128)
+        }
+        let nativeURL = directory.appendingPathComponent("MonoMix.caf")
+        do {
+            let file = try AVAudioFile(forWriting: nativeURL, settings: format.settings)
+            try file.write(from: samples)
+        }
+
+        for (mono, eq) in [(false, false), (true, false), (true, true)] {
+            let file = try ExtendedAudio.readyFile(nativeURL)
+            let engine = AVAudioEngine()
+            try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            let player = try EnginePlayback(
+                file: file, engine: engine, equalizer: EqualizerSettings(enabled: eq), monoAudio: mono)
+            try player.play(from: 0)
+            let rendered = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            XCTAssertEqual(try engine.renderOffline(512, to: rendered), .success)
+            for (index, (left, right)) in segments.enumerated() {
+                let frame = index * 128 + 64
+                let average = Double(left + right) / 2
+                XCTAssertEqual(Double(rendered.floatChannelData![0][frame]), mono ? average : Double(left), accuracy: 1e-6)
+                XCTAssertEqual(Double(rendered.floatChannelData![1][frame]), mono ? average : Double(right), accuracy: 1e-6)
+            }
+            player.stop()
+        }
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let streamURL = root.appendingPathComponent("Vendor/taglib-2.2.1/tests/data/test.ogg")
+        let decoder = try StreamingAudio(source: streamURL)
+        let first = try XCTUnwrap(try await decoder.read())
+        XCTAssertEqual(first.format.channelCount, 2)
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: first.format, maximumFrameCount: 512)
+        let playback = try StreamPlayback(
+            decoder: decoder, first: first, duration: 3.68, engine: engine, monoAudio: true)
+        try await playback.play(from: 0)
+        let rendered = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: first.format, frameCapacity: 512))
+        XCTAssertEqual(try engine.renderOffline(512, to: rendered), .success)
+        XCTAssertTrue((0..<512).allSatisfy { frame in
+            let expected = (first.floatChannelData![0][frame] + first.floatChannelData![1][frame]) / 2
+            return abs(rendered.floatChannelData![0][frame] - expected) < 1e-6
+                && abs(rendered.floatChannelData![1][frame] - expected) < 1e-6
+        })
+        await playback.fadeOutAndStop()
     }
 
     @MainActor func testEqualizer() async throws {
@@ -514,12 +753,7 @@ final class AudioTests {
                 if bits == 24 {
                     playbackURLs = try playbackURLs.map { source in
                         let destination = source.deletingPathExtension().appendingPathExtension("flac")
-                        let convert = Process()
-                        convert.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-                        convert.arguments = [source.path, destination.path, "-f", "flac", "-d", "flac"]
-                        try convert.run()
-                        convert.waitUntilExit()
-                        XCTAssertEqual(convert.terminationStatus, 0)
+                        try encodeFLAC(source, to: destination, bits: bits)
                         return destination
                     }
                 }
@@ -1093,6 +1327,16 @@ final class AudioTests {
         XCTAssertEqual(
             LibrarySort(field: .trackNumber, ascending: false).tracks(ties, library: tracks).map(\.id),
             Array(forward.reversed()))
+        // Filtering a cached sorted order must exactly match sorting search results.
+        for field in LibrarySortField.allCases {
+            for ascending in [true, false] {
+                let sort = LibrarySort(field: field, ascending: ascending)
+                let matches: (Track) -> Bool = { $0.id != last.id }
+                XCTAssertEqual(
+                    sort.tracks(tracks, library: tracks).filter(matches).map(\.id),
+                    sort.tracks(tracks.filter(matches), library: tracks).map(\.id))
+            }
+        }
         let preferences = [
             "Songs": LibrarySort(field: .quality, ascending: false), "Albums": LibrarySort(field: .songCount),
         ]
@@ -1134,12 +1378,16 @@ final class AudioTests {
         ]
         for (ext, container, codec, label) in formats {
             let destination = directory.appendingPathComponent("Converted.\(ext)")
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-            process.arguments = [source.path, destination.path, "-f", container, "-d", codec]
-            try process.run()
-            process.waitUntilExit()
-            XCTAssertEqual(process.terminationStatus, 0, "Conversion to \(label)")
+            if ext == "flac" {
+                try encodeFLAC(source, to: destination, bits: 24)
+            } else {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+                process.arguments = [source.path, destination.path, "-f", container, "-d", codec]
+                try process.run()
+                process.waitUntilExit()
+                XCTAssertEqual(process.terminationStatus, 0, "Conversion to \(label)")
+            }
             let track = try await Track.read(destination)
             let details = await TrackDetails.read(for: track)
             XCTAssertEqual(details.channels, 2)
@@ -1222,6 +1470,15 @@ final class AudioTests {
         XCTAssertEqual(LibraryGrouping.groups([first, second], by: .genres).first?.title, "Jazz")
         XCTAssertEqual(LibraryGrouping.groups([first, second], by: .composers).count, 2)
         XCTAssertEqual(LibraryGrouping.groups([first, second], by: .folders).count, 1)
+        // Repeated inputs and repeated tag names retain the first song once per group.
+        var repeated = first
+        repeated.genre = "Jazz; jazz; Soul"
+        repeated.composer = "Jane Writer / Jane Writer"
+        XCTAssertEqual(
+            LibraryGrouping.groups([repeated, second, repeated], by: .genres)
+                .first { $0.title == "Jazz" }?.tracks.map(\.id), [first.id, second.id])
+        XCTAssertEqual(
+            LibraryGrouping.groups([repeated, repeated], by: .composers).first?.tracks.map(\.id), [first.id])
         var tagged = first
         tagged.genre = "R&B"
         XCTAssertEqual(LibraryGrouping.groups([tagged], by: .genres).map(\.title), ["R&B"])
@@ -1232,6 +1489,33 @@ final class AudioTests {
         tagged.composer = "R & B; Jane/John"
         XCTAssertEqual(
             Set(LibraryGrouping.groups([tagged], by: .composers).map(\.title)), Set(["R", "B", "Jane", "John"]))
+    }
+
+    func testArtistCreditsAndGrouping() throws {
+        // Saved entries store repeated ARTIST values as a semicolon-separated string.
+        func song(_ filename: String, artist: String) throws -> Track {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "url": URL(fileURLWithPath: "/\(filename).flac").absoluteString, "title": filename,
+                "artist": artist, "album": "Compilation", "albumArtist": "Various Artists",
+                "duration": 10, "sampleRate": 44100, "bitDepth": 16, "codec": "FLAC",
+            ])
+            return try JSONDecoder().decode(Track.self, from: data)
+        }
+        let collaboration = try song("Collaboration", artist: "Metro Boomin; John Legend; john legend")
+        XCTAssertEqual(collaboration.artistCredits.map(\.name), ["Metro Boomin", "John Legend"])
+
+        let legacy = try song("Legacy", artist: "metro boomin and John Legend (feat. AC/DC)")
+        XCTAssertEqual(legacy.artistCredits.map(\.name), ["metro boomin", "John Legend", "AC/DC"])
+        let groups = LibraryGrouping.groups([collaboration, legacy, collaboration], by: .artists)
+        XCTAssertEqual(groups.map(\.title), ["AC/DC", "John Legend", "Metro Boomin"])
+        for credit in collaboration.artistCredits {
+            XCTAssertEqual(groups.first { $0.id == credit.id }?.tracks.map(\.id), [collaboration.id, legacy.id])
+        }
+
+        let explicitList = try song("Band credit", artist: "Earth, Wind & Fire; John Legend")
+        XCTAssertEqual(explicitList.artistCredits.map(\.name), ["Earth, Wind & Fire", "John Legend"])
+        let inlineList = try song("Inline credit", artist: "Metro Boomin, John Legend & AC/DC")
+        XCTAssertEqual(inlineList.artistCredits.map(\.name), ["Metro Boomin", "John Legend", "AC/DC"])
     }
 
     func testEmbeddedLyricsEditing() async throws {
@@ -1568,14 +1852,28 @@ final class AudioTests {
         XCTAssertTrue(old.favoriteIDs == nil)
     }
 
+    private func encodeFLAC(_ source: URL, to destination: URL, bits: Int) throws {
+        // Use the pinned encoder so the test does not depend on the host's FLAC encoding support.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let process = Process()
+        process.executableURL = root.appendingPathComponent(".build/decoder/ffmpeg")
+        process.arguments = [
+            "-v", "error", "-nostdin", "-y", "-i", source.path, "-c:a", "flac",
+            "-sample_fmt", bits == 24 ? "s32" : "s16", "-bits_per_raw_sample", String(bits),
+            destination.path,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "StillChecks.FLACEncoder", code: Int(process.terminationStatus))
+        }
+    }
+
     private func makeTaggedFLAC(name: String, tags: [String]) throws -> URL {
         let source = try makeWAV(name: name)
         let destination = directory.appendingPathComponent("\(name).flac")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
-        process.arguments = [source.path, destination.path, "-f", "flac", "-d", "flac"]
-        try process.run()
-        process.waitUntilExit()
+        try encodeFLAC(source, to: destination, bits: 16)
         let original = try Data(contentsOf: destination)
         var output = Data("fLaC".utf8)
         var offset = 4
@@ -1703,10 +2001,14 @@ struct StillChecks {
             try await suite.testSnapshotRoundTripAndMissingFile()
             await suite.testMissingAudioIsReported()
             try await suite.testFLACMetadataAndGrouping()
+            try suite.testArtistCreditsAndGrouping()
             try await suite.testM4AMetadata()
             try await suite.testEmbeddedLyricsEditing()
             try await suite.testLegacyLibraryAndPreferences()
             try suite.testOnRepeat()
+            try suite.testLocalDiscovery()
+            try await suite.testAudioFileHealth()
+            try await suite.testLibraryHealthScanCache()
             try suite.testSongFileDeletion()
             try suite.testPersistentQueue()
             try await suite.testBackgroundPersistence()
@@ -1723,6 +2025,7 @@ struct StillChecks {
             suite.testQueueControls()
             try await suite.testOutputSampleRates()
             try await suite.testEngineRendering()
+            try await suite.testMonoAudioMix()
             try await suite.testEqualizer()
             try suite.testEqualizerTransparency()
             try await suite.testGaplessOutput()
@@ -1730,6 +2033,7 @@ struct StillChecks {
             try await suite.testAudioDiagnostics()
             try await suite.testWatchedFolders()
             try await suite.testMovedLibraryPaths()
+            try await suite.testExternallyDeletedLibraryFiles()
             if CommandLine.arguments.contains("--verify-output-rates") { try await suite.verifyHardwareRates() }
             if CommandLine.arguments.contains("--export-fixtures") { try suite.exportUIFixtures() }
         } catch {

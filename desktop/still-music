@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root="$(dirname "$(readlink -f "$0")")"
+export STILL_TAGS_DIR="${STILL_TAGS_DIR:-$root}"
+exec /usr/bin/python3 -I -c 'import os, runpy, sys
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")' "$root/app/main.py" "$@"

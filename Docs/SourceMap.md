@@ -10,7 +10,7 @@
 | `Palette.swift` | Adaptive interface colors |
 | `ArtworkViews.swift` | Artwork thumbnail and record placeholder views |
 | `PlaybackProgress.swift` | Progress slider and playback-clock observation |
-| `SongClickObserver.swift` | Native mouse observation for song selection and context menus |
+| `SongTable.swift` | Reusable song rows, native selection, and context menus |
 | `WindowBackground.swift` | AppKit window background and title-bar appearance |
 | `LyricsView.swift` | Lyrics display, editing controls, and playback following |
 | `QueueView.swift` | Queue presentation and editing |

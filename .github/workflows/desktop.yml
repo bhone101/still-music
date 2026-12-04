@@ -1,0 +1,104 @@
+name: Windows and Linux desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["codex/still-0.3.0"]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'Sources/StillTagBridge/**'
+      - 'Resources/AppIcon.png'
+      - 'Vendor/taglib-2.2.1/**'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare runtime
+        shell: pwsh
+        run: |
+          python -m pip install -r desktop/requirements-windows.txt
+          New-Item -ItemType Directory -Force .build/desktop-tools
+          python -m pip download --only-binary=:all: -d .build/desktop-wheels -r desktop/requirements-windows.txt
+          Invoke-WebRequest https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip -OutFile .build/desktop-tools/python.zip
+          Invoke-WebRequest https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip -OutFile .build/desktop-tools/mpv.zip
+          Expand-Archive .build/desktop-tools/mpv.zip .build/desktop-tools/mpv
+          python desktop/package_windows.py --icon .build/desktop-tools/Still.ico
+      - name: Build Windows app
+        shell: pwsh
+        run: |
+          $icon = (Resolve-Path .build/desktop-tools/Still.ico).Path.Replace('\', '/')
+          cmake -S desktop/native -B .build/desktop-native -A x64 "-DSTILL_ICON=$icon"
+          cmake --build .build/desktop-native --config Release --parallel 4
+          cmake --install .build/desktop-native --config Release --prefix .build/desktop-runtime
+          python desktop/package_windows.py --python .build/desktop-tools/python.zip --wheels .build/desktop-wheels --native .build/desktop-runtime --output "build/desktop/Still Music" --zip build/desktop/Still-Music-0.3.0-windows-x64.zip
+      - name: Verify Windows app
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:STILL_MPV_DIR = (Resolve-Path .build/desktop-tools/mpv).Path
+          python desktop/check.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:STILL_LIBRARY_PATH = Join-Path $env:RUNNER_TEMP "still-windows-smoke.json"
+          $app = Start-Process -FilePath "build/desktop/Still Music/Still Music.exe" -ArgumentList "--smoke-test" -PassThru
+          if (!$app.WaitForExit(30000)) { $app.Kill(); throw "Still did not exit after the smoke test" }
+          if ($app.ExitCode) { exit $app.ExitCode }
+          if (!(Test-Path $env:STILL_LIBRARY_PATH)) { throw "Still did not persist the test library" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Still-Music-Windows-x64
+          path: build/desktop/*.zip
+          if-no-files-found: error
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv2 libgl1 libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3 dbus-x11 xvfb
+          python -m pip install -r desktop/requirements.txt
+          python -m pip download --only-binary=:all: -d .build/desktop-wheels -r desktop/requirements.txt
+      - name: Build Linux packages
+        run: |
+          cmake -S desktop/native -B .build/desktop-native -DCMAKE_BUILD_TYPE=Release
+          cmake --build .build/desktop-native --parallel 4
+          cmake --install .build/desktop-native --prefix .build/desktop-runtime
+          python desktop/package_linux.py --arch ${{ matrix.arch }} --native .build/desktop-runtime/libstilltags.so --wheels .build/desktop-wheels --output build/desktop
+      - name: Verify Linux app
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          dbus-run-session -- python desktop/check.py
+          sudo apt-get install -y "./build/desktop/Still-Music-0.3.0-linux-${{ matrix.arch }}.deb"
+          export STILL_LIBRARY_PATH="$RUNNER_TEMP/still-linux-smoke.json"
+          dbus-run-session -- xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 30s still-music --smoke-test
+          test -f "$STILL_LIBRARY_PATH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Still-Music-Linux-${{ matrix.arch }}
+          path: build/desktop/*
+          if-no-files-found: error

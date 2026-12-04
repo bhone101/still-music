@@ -19,9 +19,13 @@ struct WindowBackground: NSViewRepresentable {
             apply()
         }
         func apply() {
-            window?.backgroundColor = color
-            window?.titlebarAppearsTransparent = true
-            window?.toolbar?.showsBaselineSeparator = false
+            guard let window else { return }
+            // These setters can invalidate window layout even when values match.
+            if window.backgroundColor != color { window.backgroundColor = color }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if let toolbar = window.toolbar, toolbar.showsBaselineSeparator {
+                toolbar.showsBaselineSeparator = false
+            }
         }
     }
 }

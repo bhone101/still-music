@@ -8,10 +8,15 @@ public final class StreamingAudio: @unchecked Sendable {
     private let process = Process()
     private let pipe = Pipe()
     private let worker = DispatchQueue(label: "Still.decoder-reader", qos: .userInitiated)
+    private let errorDrain = DispatchGroup()
     private let lock = NSLock()
+    private var reportedError = false
     private var cancelled = false
     private var timedOut = false
-    public init(source: URL, seconds: Double = 0) throws {
+    public convenience init(source: URL, seconds: Double = 0) throws {
+        try self.init(source: source, seconds: seconds, strictDecoding: false)
+    }
+    init(source: URL, seconds: Double = 0, strictDecoding: Bool) throws {
         let rate = Double(FileMetadata.read("_RATE", from: source) ?? "") ?? 0
         let channels = UInt32(FileMetadata.read("_CHANNELS", from: source) ?? "") ?? 0
         guard rate > 0, channels > 0, channels <= 32,
@@ -22,15 +27,40 @@ public final class StreamingAudio: @unchecked Sendable {
         }
         self.format = format
         process.executableURL = ExtendedAudio.executable
-        process.arguments = [
-            "-nostdin", "-v", "error", "-ss", String(max(0, seconds)), "-i", source.path,
+        let errorOptions = strictDecoding ? ["-xerror", "-err_detect", "explode"] : []
+        process.arguments = ["-nostdin", "-v", "error"] + errorOptions + [
+            "-ss", String(max(0, seconds)), "-i", source.path,
             "-map", "0:a:0", "-vn", "-ar", String(Int(rate)), "-ac", String(channels),
             "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1",
         ]
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        let errorPipe = strictDecoding ? Pipe() : nil
+        if let errorPipe {
+            process.standardError = errorPipe
+        } else {
+            process.standardError = FileHandle.nullDevice
+        }
         try process.run()
         try? pipe.fileHandleForWriting.close()
+        if let errorPipe {
+            try? errorPipe.fileHandleForWriting.close()
+            let errors = errorPipe.fileHandleForReading
+            // Some demuxers log damage but still exit successfully. Drain diagnostics
+            // concurrently so even a noisy decoder can finish writing its audio.
+            DispatchQueue.global(qos: .utility).async(group: errorDrain) { [weak self] in
+                defer { try? errors.close() }
+                var foundError = false
+                do {
+                    while let bytes = try errors.read(upToCount: 4096), !bytes.isEmpty {
+                        foundError = true
+                    }
+                } catch { foundError = true }
+                guard let self else { return }
+                self.lock.lock()
+                self.reportedError = foundError
+                self.lock.unlock()
+            }
+        }
     }
     public func cancel() {
         lock.lock()
@@ -89,7 +119,11 @@ public final class StreamingAudio: @unchecked Sendable {
                         if stopped { throw CancellationError() }
                         guard !data.isEmpty else {
                             self.process.waitUntilExit()
-                            guard self.process.terminationStatus == 0 else {
+                            self.errorDrain.wait()
+                            self.lock.lock()
+                            let reportedError = self.reportedError
+                            self.lock.unlock()
+                            guard self.process.terminationStatus == 0, !reportedError else {
                                 throw NSError(
                                     domain: "StillDecoder", code: 2,
                                     userInfo: [
@@ -144,6 +178,7 @@ public final class StreamingAudio: @unchecked Sendable {
     func preload(_ file: AVAudioFile, id: UUID) -> Bool
     func playWithFade(from seconds: Double) async throws
     func fadeOutAndStop() async
+    func stop()
 }
 extension EnginePlayback: AudioPlayback {}
 
@@ -168,14 +203,15 @@ extension EnginePlayback: AudioPlayback {}
     private var stopped = false
     private var offset: Double = 0
     public func updateEqualizer(_ settings: EqualizerSettings) -> Bool {
-        EqualizerGraph.update(engine, settings: settings)
+        PlaybackGraph.updateEqualizer(engine, settings: settings)
     }
     public var currentTime: Double {
         guard let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render) else { return offset }
         return min(duration, max(0, offset + Double(time.sampleTime) / time.sampleRate))
     }
     public init(
-        decoder: StreamingAudio, first: AVAudioPCMBuffer?, duration: Double, engine: AVAudioEngine = AVAudioEngine(), equalizer: EqualizerSettings = .init()
+        decoder: StreamingAudio, first: AVAudioPCMBuffer?, duration: Double, engine: AVAudioEngine = AVAudioEngine(),
+        equalizer: EqualizerSettings = .init(), monoAudio: Bool = false
     ) throws {
         self.engine = engine
         self.decoder = decoder
@@ -186,7 +222,7 @@ extension EnginePlayback: AudioPlayback {}
         guard output.sampleRate > 0, output.channelCount > 0 else { throw RateError.deviceChanged }
         outputRate = output.sampleRate
         engine.attach(node)
-        EqualizerGraph.connect(engine, sources: [node], format: decoder.format, settings: equalizer)
+        PlaybackGraph.connect(engine, sources: [node], format: decoder.format, equalizer: equalizer, monoAudio: monoAudio)
         if !engine.isInManualRenderingMode {
             engine.connect(engine.mainMixerNode, to: engine.outputNode, format: output)
         }
@@ -205,7 +241,7 @@ extension EnginePlayback: AudioPlayback {}
             buffer, completionCallbackType: engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.stopped else { return }
+                guard let self, !self.stopped, self.engine.isRunning else { return }
                 self.queued -= 1
                 if self.ended && self.queued == 0 { self.onCompletion?() } else { self.fill() }
             }
@@ -245,6 +281,7 @@ extension EnginePlayback: AudioPlayback {}
             try Task.checkCancellation()
             schedule(buffer)
         }
+        try Task.checkCancellation()
         guard queued > 0 else { throw RateError.status(-50) }
         engine.prepare()
         try engine.start()
@@ -262,18 +299,26 @@ extension EnginePlayback: AudioPlayback {}
         }
     }
     public func fadeOutAndStop() async {
-        stopped = true
-        pump?.cancel()
-        decoder.cancel()
+        guard !stopped else { return }
+        cancelDecoding()
         let initial = engine.mainMixerNode.outputVolume
-        for step in 1...8 {
+        for step in 1...8 where engine.isRunning {
             engine.mainMixerNode.outputVolume = initial * (1 - Float(step) / 8)
             await withCheckedContinuation { continuation in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) { continuation.resume() }
             }
         }
+        stop()
+    }
+    public func stop() {
+        cancelDecoding()
         node.stop()
         engine.stop()
+    }
+    private func cancelDecoding() {
+        stopped = true
+        pump?.cancel()
+        decoder.cancel()
     }
     deinit {
         pump?.cancel()

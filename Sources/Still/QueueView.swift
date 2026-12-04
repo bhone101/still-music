@@ -25,6 +25,7 @@ struct QueueView: View {
                 Text("Queue").font(.headline)
                 Spacer()
                 Button("Close") { withoutQueueAnimation { dismiss() } }
+                    .keyboardShortcut(.cancelAction)
             }
             if let current = presentation.snapshot.current {
                 Text("Now playing").font(.caption).foregroundStyle(.secondary)
@@ -34,12 +35,26 @@ struct QueueView: View {
             }
             HStack {
                 Text("Up next").font(.headline)
+                Text(songCountLabel(presentation.snapshot.rows.count))
+                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Clear All") { edit { model.clearQueue() } }
-                    .disabled(presentation.snapshot.rows.isEmpty)
+                if let id = presentation.pendingUndoID {
+                    Button("Undo") { model.undoQueueEdit(id) }
+                        .accessibilityLabel("Undo queue edit")
+                }
+                Button("Clear upcoming") {
+                    withoutQueueAnimation { model.clearQueue() }
+                }.disabled(presentation.snapshot.rows.isEmpty)
             }
             if presentation.snapshot.rows.isEmpty {
-                Text("No songs queued").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 10) {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 28)).accessibilityHidden(true)
+                    Text("Your queue is clear").font(.headline)
+                    Text("Use a song’s menu to play it next or add it to the queue.")
+                        .font(.caption).multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
                     ForEach(presentation.snapshot.rows) { row in
@@ -55,6 +70,10 @@ struct QueueView: View {
                                     Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
+                                .accessibilityLabel("Play \(track.title) by \(track.artist)")
+                            Text(timeLabel(track.duration))
+                                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                                .accessibilityLabel("Duration \(timeLabel(track.duration))")
                             Button {
                                 edit { model.removeQueueEntry(row.id) }
                             } label: {
@@ -73,29 +92,39 @@ struct QueueView: View {
                     .scrollContentBackground(.hidden)
             }
         }.padding(20).frame(width: 420, height: 520)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .presentationBackground(Color(nsColor: .windowBackgroundColor))
     }
 }
 
-// Each player owns its presentation; the compact player remains underneath the expanded one.
 struct QueueButton: View {
     let model: PlayerModel
     let expanded: Bool
+    let count: Int
     @QueueState private var showingQueue = false
 
     var body: some View {
         Button {
-            withoutQueueAnimation { showingQueue.toggle() }
+            togglePlayerPopover { showingQueue.toggle() }
         } label: {
             Image(systemName: "list.bullet")
-                .font(.system(size: expanded ? 24 : 20))
-                .frame(width: expanded ? 40 : 36, height: expanded ? 48 : 40)
+                .font(.system(size: expanded ? 20 : 19))
+                .frame(width: 40, height: 42)
                 .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text(count > 99 ? "99+" : String(count))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .foregroundStyle(Palette.ink)
+                            .background(Palette.selected, in: Capsule())
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Queue")
-        .popover(isPresented: $showingQueue) { QueueView(model: model) }
+        .accessibilityValue("\(songCountLabel(count)) up next")
+        .help("Queue · \(songCountLabel(count)) up next")
+        .playerPopover(isPresented: $showingQueue) { QueueView(model: model) }
     }
 }
 
@@ -110,9 +139,15 @@ struct QueueButton: View {
         var rows: [Row] = []
     }
     @Published private(set) var snapshot = Snapshot()
+    @Published private(set) var pendingUndoID: UUID?
     private var subscription: AnyCancellable?
 
     init(model: PlayerModel) {
+        model.$queueFeedback
+            .map { $0?.id }
+            .removeDuplicates()
+            .assign(to: &$pendingUndoID)
+
         subscription = Publishers.CombineLatest3(model.$tracks, model.$queue, model.$currentID)
             .map { tracks, queue, currentID in
                 let index = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

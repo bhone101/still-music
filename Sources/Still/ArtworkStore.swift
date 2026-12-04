@@ -13,6 +13,25 @@ final class ArtworkStore {
     private let cache = NSCache<NSString, Entry>()
     private var pending: [String: Task<NSImage?, Never>] = [:]
 
+    // Bound disk reads/decodes during fast scrolling without blocking the main thread.
+    private var activeLoads = 0
+    private var waitingLoads: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireLoadSlot() async {
+        if activeLoads < 4 { activeLoads += 1; return }
+        await withCheckedContinuation { waitingLoads.append($0) }
+    }
+
+    private func releaseLoadSlot() {
+        if waitingLoads.isEmpty { activeLoads -= 1 }
+        else { waitingLoads.removeFirst().resume() }
+    }
+
+    func cachedImage(for url: URL, maxPixelSize: Int) -> NSImage? {
+        let pixels = max(1, min(512, maxPixelSize))
+        return cache.object(forKey: (url.path + "\u{0}" + String(pixels)) as NSString)?.image
+    }
+
     private var generation = 0
     private var albumFiles: [String: URL] = [:]
 
@@ -68,31 +87,48 @@ final class ArtworkStore {
         cache.countLimit = 400
     }
 
-    func image(for url: URL) async -> NSImage? {
-        let key = url.path
+    func image(for url: URL, maxPixelSize: Int = 512) async -> NSImage? {
+        let pixels = max(1, min(512, maxPixelSize))
+        let key = url.path + "\u{0}" + String(pixels)
         if let entry = cache.object(forKey: key as NSString) { return entry.image }
         if let task = pending[key] { return await task.value }
         let generation = generation
-        let albumFile = albumFiles[key]
+        let albumFile = albumFiles[url.path]
         let task = Task {
-            let thumbnail = await Task.detached(priority: .utility) { () -> CGImage? in
+            await self.acquireLoadSlot()
+            defer { self.releaseLoadSlot() }
+            guard !Task.isCancelled else { return nil as NSImage? }
+            let worker = Task.detached(priority: .utility) { () -> CGImage? in
                 let selected = albumFile.flatMap { try? Data(contentsOf: $0) }
                 let data: Data?
                 if let selected { data = selected } else { data = await Track.artwork(for: url) }
-                guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                guard !Task.isCancelled, let data,
+                    let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                // Thumbnails use aspect-fill: keep the short edge sharp for rectangular covers too.
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 1
+                let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 1
+                let ratio = max(width, height) / max(1, min(width, height))
+                let decodeSize = Int(min(512, ceil(Double(pixels) * ratio)))
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 512, kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: decodeSize, kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceShouldCacheImmediately: true,
                 ]
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-            }.value
+            }
+            let thumbnail = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             return thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         }
         pending[key] = task
         let image = await task.value
         if self.generation == generation {
-            cache.setObject(Entry(image), forKey: key as NSString, cost: image == nil ? 1 : 512 * 512 * 4)
+            let cost = image.map { Int($0.size.width * $0.size.height) * 4 } ?? 1
+            cache.setObject(Entry(image), forKey: key as NSString, cost: cost)
             pending[key] = nil
         }
         return image

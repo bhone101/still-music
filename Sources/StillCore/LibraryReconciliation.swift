@@ -47,11 +47,21 @@ public enum LibraryReconciliation {
             return .missing
         }
     }
+    public static func isMissing(_ url: URL) -> Bool {
+        availability(url) == .missing
+    }
+    public struct Result {
+        public var replacements: [String: String] = [:]
+        public var deletedIDs: Set<String> = []
+    }
     public static func replacements(in tracks: [Track]) -> [String: String] {
+        inspect(tracks).replacements
+    }
+    public static func inspect(_ tracks: [Track]) -> Result {
         var live: [Identity: Set<String>] = [:]
         var missing: [Track] = []
         for track in tracks {
-            if Task.isCancelled { return [:] }
+            if Task.isCancelled { return Result() }
             switch availability(track.url) {
             case .present: live[Identity(track), default: []].insert(track.id)
             case .missing: missing.append(track)
@@ -64,6 +74,6 @@ public enum LibraryReconciliation {
                 result[track.id] = replacement
             }
         }
-        return result
+        return Result(replacements: result, deletedIDs: Set(missing.map(\.id)).subtracting(result.keys))
     }
 }

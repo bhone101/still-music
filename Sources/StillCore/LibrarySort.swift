@@ -30,7 +30,9 @@ public struct LibrarySort: Codable, Equatable {
     public func tracks(_ items: [Track], library: [Track]) -> [Track] {
         // The library is append-only on import. Its saved order also preserves
         // date-added ordering for libraries created before sorting was available.
-        let added = Dictionary(uniqueKeysWithValues: library.enumerated().map { ($0.element.id, $0.offset) })
+        let added = field == .dateAdded
+            ? Dictionary(uniqueKeysWithValues: library.enumerated().map { ($0.element.id, $0.offset) })
+            : [:]
         return items.sorted { a, b in
             var comparison: ComparisonResult
             switch field {

@@ -2,7 +2,7 @@ import Foundation
 
 public enum LibrarySection: String, CaseIterable, Identifiable {
     case songs = "Songs", albums = "Albums", artists = "Artists", genres = "Genres"
-    case composers = "Composers", folders = "Folders", favorites = "Favorites", onRepeat = "On Repeat", playlist =
+    case composers = "Composers", folders = "Folders", favorites = "Favorites", onRepeat = "On Repeat", forgottenFavorites = "Forgotten Favorites", neverPlayed = "Never Played", recentlyAdded = "Recently Added", health = "Library Health", playlist =
         "Create a playlist", settings = "Settings"
     public var id: String { rawValue }
     public var icon: String {
@@ -15,10 +15,15 @@ public enum LibrarySection: String, CaseIterable, Identifiable {
         case .folders: return "folder"
         case .favorites: return "heart.fill"
         case .onRepeat: return "repeat"
+        case .forgottenFavorites: return "heart.circle"
+        case .neverPlayed: return "play.circle"
+        case .recentlyAdded: return "clock"
+        case .health: return "checkmark.shield"
         case .playlist: return "plus.circle"
         case .settings: return "gearshape"
         }
     }
+    public var isDiscovery: Bool { [.onRepeat, .forgottenFavorites, .neverPlayed, .recentlyAdded].contains(self) }
     public var isGrouped: Bool { [.albums, .artists, .genres, .composers, .folders].contains(self) }
 }
 
@@ -27,6 +32,7 @@ public func songCountLabel(_ count: Int) -> String { "\(count) \(count == 1 ? "s
 public struct MusicPlaylist: Codable, Identifiable, Equatable {
     public let id: UUID
     public var name: String
+    public var smartRules: SmartPlaylistRules? = nil
     public var trackIDs: [String]
     public init(name: String, trackIDs: [String] = []) {
         id = UUID()
@@ -68,8 +74,21 @@ public enum LibraryGrouping {
 
     public static func groups(_ tracks: [Track], by section: LibrarySection) -> [LibraryGroup] {
         guard section.isGrouped else { return [] }
+        if section == .artists {
+            var buckets: [String: (name: String, tracks: [Track])] = [:]
+            var seen = Set<String>()
+            for track in tracks where seen.insert(track.id).inserted {
+                for artist in track.artistCredits {
+                    if buckets[artist.id] == nil { buckets[artist.id] = (artist.name, []) }
+                    buckets[artist.id]!.tracks.append(track)
+                }
+            }
+            return buckets.map { LibraryGroup(id: $0.key, title: $0.value.name, subtitle: "", tracks: $0.value.tracks) }
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
         if section == .genres || section == .composers {
             var buckets: [String: (name: String, tracks: [Track])] = [:]
+            var bucketIDs: [String: Set<String>] = [:]
             for track in tracks {
                 let raw = section == .genres ? track.genre : track.composer
                 var names = tagNames(raw ?? "", isGenre: section == .genres)
@@ -91,7 +110,7 @@ public enum LibraryGrouping {
                     }
                     guard seen.insert(key).inserted else { continue }
                     if buckets[key] == nil { buckets[key] = (name, []) }
-                    if !buckets[key]!.tracks.contains(where: { $0.id == track.id }) {
+                    if bucketIDs[key, default: []].insert(track.id).inserted {
                         buckets[key]!.tracks.append(track)
                     }
                 }
@@ -104,7 +123,6 @@ public enum LibraryGrouping {
             case .albums:
                 let title = track.album.isEmpty ? "Unknown album" : track.album
                 return (title + "\u{001f}" + track.displayAlbumArtist, title, track.displayAlbumArtist)
-            case .artists: return (track.displayAlbumArtist, track.displayAlbumArtist, "")
             case .genres:
                 let name = track.genre ?? "Unknown genre"
                 return (name, name, "")

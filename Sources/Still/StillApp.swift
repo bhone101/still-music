@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct StillMusicApp: App {
+    @FocusedValue(\.findMusic) private var findMusic
     @NSApplicationDelegateAdaptor(StillMusicAppDelegate.self) private var appDelegate
     @StateObject private var model = PlayerModel()
 
@@ -11,7 +12,7 @@ struct StillMusicApp: App {
             ContentView(model: model)
                 .onAppear { appDelegate.model = model }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    model.rescanFoldersIfNeeded()
+                    model.rescanFoldersIfNeeded(force: true)
                 }
                 .onOpenURL { model.add([$0]) }
         }
@@ -19,11 +20,15 @@ struct StillMusicApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .textEditing) {
+                Button("Find in Music") { findMusic?() }
+                    .keyboardShortcut("f")
+                    .disabled(findMusic == nil)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Add Music…") { model.chooseFiles() }.keyboardShortcut("o")
                     .disabled(model.importing)
-                Button("Edit Song Info…") { model.editSongInfo(model.selectedSongs) }.disabled(
-                    model.selectedSongs.isEmpty || model.editingMetadata)
+                EditSelectedSongsCommand(model: model, selection: model.songSelection)
                 Button("Refresh Song Metadata") { model.refreshMetadata() }
                     .disabled(model.refreshing || model.tracks.isEmpty)
             }
@@ -36,6 +41,33 @@ struct StillMusicApp: App {
                     .disabled(model.tracks.isEmpty)
             }
         }
+    }
+}
+
+private struct EditSelectedSongsCommand: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject var selection: SongSelection
+
+    var body: some View {
+        Button("Edit Song Info…") { model.editSongInfo(model.selectedSongs) }
+            .disabled(model.editingMetadata || !model.hasSelectedVisibleSongs)
+    }
+}
+
+@MainActor
+final class FindMusicAction: ObservableObject {
+    var perform: (() -> Void)?
+    func callAsFunction() { perform?() }
+}
+
+private struct FindMusicKey: FocusedValueKey {
+    typealias Value = FindMusicAction
+}
+
+extension FocusedValues {
+    var findMusic: FindMusicAction? {
+        get { self[FindMusicKey.self] }
+        set { self[FindMusicKey.self] = newValue }
     }
 }
 

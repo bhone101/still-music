@@ -14,6 +14,13 @@
 #include <cstring>
 #include <cstdio>
 #include <exception>
+#include <tfile.h>
+
+#ifdef _WIN32
+TagLib::FileName still_tag_filename(const char *path);
+#else
+static TagLib::FileName still_tag_filename(const char *path) { return path; }
+#endif
 
 static void clearID3(TagLib::ID3v2::Tag *tag) {
     if (!tag) return;
@@ -32,7 +39,7 @@ extern "C" int still_write_lyrics(const char *path, const char *format, const ch
         const TagLib::String text(lyrics ? lyrics : "", TagLib::String::UTF8);
         bool saved = false;
         if (std::strcmp(format, "flac") == 0) {
-            TagLib::FLAC::File file(path, false);
+            TagLib::FLAC::File file(still_tag_filename(path), false);
             if (!file.isValid() || file.readOnly()) return fail("The FLAC file cannot be edited.");
             auto *tag = file.xiphComment(lyrics != nullptr);
             if (tag) {
@@ -43,7 +50,7 @@ extern "C" int still_write_lyrics(const char *path, const char *format, const ch
             clearID3(file.ID3v2Tag(false));
             saved = file.save();
         } else if (std::strcmp(format, "mp3") == 0) {
-            TagLib::MPEG::File file(path, false);
+            TagLib::MPEG::File file(still_tag_filename(path), false);
             if (!file.isValid() || file.readOnly()) return fail("The MP3 file cannot be edited.");
             auto *tag = file.ID3v2Tag(lyrics != nullptr);
             clearID3(tag);
@@ -62,7 +69,7 @@ extern "C" int still_write_lyrics(const char *path, const char *format, const ch
             saved = file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone,
                               version, TagLib::File::DoNotDuplicate);
         } else if (std::strcmp(format, "m4a") == 0 || std::strcmp(format, "mp4") == 0) {
-            TagLib::MP4::File file(path, false);
+            TagLib::MP4::File file(still_tag_filename(path), false);
             if (!file.isValid() || file.readOnly()) return fail("The M4A file cannot be edited.");
             const TagLib::String key("\251lyr", TagLib::String::Latin1);
             file.tag()->removeItem(key);
@@ -85,7 +92,7 @@ extern "C" int still_write_lyrics(const char *path, const char *format, const ch
 
 extern "C" int still_read_property(const char *path, const char *key, char *value, size_t capacity) {
     try {
-        TagLib::FileRef file(path, true, TagLib::AudioProperties::Accurate);
+        TagLib::FileRef file(still_tag_filename(path), true, TagLib::AudioProperties::Accurate);
         if(file.isNull() || !file.file()->isValid()) return 0;
         std::string result;
         auto *audio = file.audioProperties();
@@ -107,7 +114,7 @@ extern "C" int still_read_property(const char *path, const char *key, char *valu
 
 extern "C" int still_write_property(const char *path, const char *key, const char *value) {
     try {
-        TagLib::FileRef file(path, false);
+        TagLib::FileRef file(still_tag_filename(path), false);
         if(file.isNull() || !file.file()->isValid() || file.file()->readOnly()) return 0;
         auto properties = file.file()->properties();
         TagLib::String name(key, TagLib::String::UTF8);
@@ -122,7 +129,7 @@ extern "C" int still_write_artwork(const char *path, const char *format, const u
     try {
         TagLib::ByteVector data(reinterpret_cast<const char *>(bytes), static_cast<unsigned int>(size));
         if(std::strcmp(format, "flac") == 0) {
-            TagLib::FLAC::File file(path, false);
+            TagLib::FLAC::File file(still_tag_filename(path), false);
             if(!file.isValid() || file.readOnly()) return 0;
             // Replace front covers only; preserve booklet/back-cover images.
             auto pictures = file.pictureList();
@@ -134,7 +141,7 @@ extern "C" int still_write_artwork(const char *path, const char *format, const u
             return file.save();
         }
         if(std::strcmp(format, "mp3") == 0) {
-            TagLib::MPEG::File file(path, false);
+            TagLib::MPEG::File file(still_tag_filename(path), false);
             if(!file.isValid() || file.readOnly()) return 0;
             auto *tag = file.ID3v2Tag(true);
             auto frames = tag->frameList("APIC");
@@ -149,7 +156,7 @@ extern "C" int still_write_artwork(const char *path, const char *format, const u
             return file.save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone, version, TagLib::File::DoNotDuplicate);
         }
         if(std::strcmp(format, "m4a") == 0 || std::strcmp(format, "mp4") == 0) {
-            TagLib::MP4::File file(path, false);
+            TagLib::MP4::File file(still_tag_filename(path), false);
             if(!file.isValid() || file.readOnly()) return 0;
             TagLib::MP4::CoverArtList covers;
             covers.append(TagLib::MP4::CoverArt(png ? TagLib::MP4::CoverArt::PNG : TagLib::MP4::CoverArt::JPEG, data));
@@ -172,7 +179,7 @@ extern "C" int still_read_artwork(const char *path, const char *format, unsigned
             return 1;
         };
         if (std::strcmp(format, "mp3") == 0) {
-            TagLib::MPEG::File file(path, true);
+            TagLib::MPEG::File file(still_tag_filename(path), true);
             if (!file.isValid()) return 0;
             auto *tag = file.ID3v2Tag(false);
             if (!tag) return 0;
@@ -188,7 +195,7 @@ extern "C" int still_read_artwork(const char *path, const char *format, unsigned
             return copy(fallback);
         }
         if (std::strcmp(format, "m4a") == 0 || std::strcmp(format, "mp4") == 0) {
-            TagLib::MP4::File file(path, true);
+            TagLib::MP4::File file(still_tag_filename(path), true);
             if (!file.isValid() || !file.tag()) return 0;
             const auto covers = file.tag()->item("covr").toCoverArtList();
             for (const auto &cover : covers) {

@@ -1,5 +1,3 @@
-import AVFoundation
-
 /// Stored independently of the library. Disabled means no EQ node in the graph.
 public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let frequencies: [Float] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -42,45 +40,4 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable {
         case .soft: return [0, 0, 0, 0, 0, 0, -1, -2, -3, -4]
         }
     }
-}
-
-@MainActor enum EqualizerGraph {
-    static func connect(_ engine: AVAudioEngine, sources: [AVAudioPlayerNode], format: AVAudioFormat,
-                        settings: EqualizerSettings) {
-        guard settings.enabled else {
-            for source in sources { engine.connect(source, to: engine.mainMixerNode, format: format) }
-            return
-        }
-        // Mix both gapless player nodes before filtering so they share one EQ state.
-        let input = AVAudioMixerNode()
-        let eq = AVAudioUnitEQ(numberOfBands: 10)
-        engine.attach(input)
-        engine.attach(eq)
-        for source in sources { engine.connect(source, to: input, format: format) }
-        configure(eq, format: format, settings: settings)
-        engine.connect(input, to: eq, format: format)
-        engine.connect(eq, to: engine.mainMixerNode, format: format)
-    }
-    /// Updating an existing EQ leaves the engine, playback position, and queue intact.
-    static func update(_ engine: AVAudioEngine, settings: EqualizerSettings) -> Bool {
-        guard settings.enabled, let eq = engine.attachedNodes.compactMap({ $0 as? AVAudioUnitEQ }).first else { return false }
-        configure(eq, format: eq.inputFormat(forBus: 0), settings: settings)
-        return true
-    }
-
-    private static func configure(_ eq: AVAudioUnitEQ, format: AVAudioFormat, settings: EqualizerSettings) {
-        let normalized = settings.normalized
-        // Establish extra headroom before raising any band during a live update.
-        if normalized.preamp < eq.globalGain { eq.globalGain = normalized.preamp }
-        for (index, band) in eq.bands.enumerated() {
-            let frequency = EqualizerSettings.frequencies[index]
-            band.filterType = .parametric
-            band.frequency = min(frequency, Float(format.sampleRate * 0.45))
-            band.bandwidth = 1
-            band.gain = normalized.gains[index]
-            band.bypass = normalized.gains[index] == 0 || Double(frequency) >= format.sampleRate * 0.45
-        }
-        eq.globalGain = normalized.preamp
-    }
-
 }

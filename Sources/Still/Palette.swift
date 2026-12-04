@@ -17,7 +17,17 @@ enum Palette {
             })
     }
     static let paper = adaptive(NSColor(white: 0.98, alpha: 1), .black)
-    static let sidebar = adaptive(NSColor(white: 0.94, alpha: 1), NSColor(white: 0.09, alpha: 1))
+    static let sidebar = adaptive(
+        NSColor(srgbRed: 0.92, green: 0.93, blue: 0.95, alpha: 1),
+        NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1),
+        contrastLight: NSColor(white: 0.89, alpha: 1), contrastDark: NSColor(white: 0.13, alpha: 1))
+    static let playbackBar = adaptive(
+        NSColor(srgbRed: 0.95, green: 0.96, blue: 0.97, alpha: 1),
+        NSColor(srgbRed: 0.10, green: 0.105, blue: 0.11, alpha: 1),
+        contrastLight: NSColor(white: 0.93, alpha: 1), contrastDark: NSColor(white: 0.11, alpha: 1))
+    static let playbackArtworkPlaceholder = adaptive(
+        NSColor(white: 0.90, alpha: 1), NSColor(white: 0.13, alpha: 1),
+        contrastLight: NSColor(white: 0.84, alpha: 1), contrastDark: NSColor(white: 0.18, alpha: 1))
     static let surface = adaptive(.white, NSColor(white: 0.075, alpha: 1))
     static let ink = adaptive(NSColor(white: 0.12, alpha: 1), NSColor(white: 0.94, alpha: 1))
     static let muted = adaptive(NSColor(white: 0.43, alpha: 1), NSColor(white: 0.60, alpha: 1))

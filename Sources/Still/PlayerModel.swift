@@ -9,6 +9,35 @@ import UniformTypeIdentifiers
 final class PlaybackClock: ObservableObject { @Published var position: Double = 0 }
 
 @MainActor
+final class PlaybackSleepTimer: ObservableObject {
+    @Published private(set) var deadline: ContinuousClock.Instant?
+    private let clock = ContinuousClock()
+    private var task: Task<Void, Never>?
+
+    func start(for duration: Duration, onExpire: @escaping @MainActor () -> Void) {
+        task?.cancel()
+        let deadline = clock.now.advanced(by: duration)
+        self.deadline = deadline
+        let clock = clock
+        task = Task { [weak self] in
+            do { try await clock.sleep(until: deadline) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.task = nil
+            self.deadline = nil
+            onExpire()
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        deadline = nil
+    }
+
+    deinit { task?.cancel() }
+}
+
+@MainActor
 final class MetadataProgress: ObservableObject {
     @Published var completed = 0
     @Published var total = 0
@@ -23,6 +52,9 @@ final class PlayerModel: NSObject, ObservableObject {
             libraryDirty = true
             trackIndex = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             invalidateLibraryViews()
+            if selectedGroupID != nil && selectedGroup == nil {
+                closeGroup()
+            }
             ArtworkStore.shared.configure(
                 tracks: tracks, root: storageURL.deletingPathExtension().appendingPathExtension("covers"))
         }
@@ -56,12 +88,17 @@ final class PlayerModel: NSObject, ObservableObject {
         select(track, autoplay: resume, startAt: position, continuingListen: true)
     }
 
-    func browseCurrent(_ destination: LibrarySection) {
-        guard let track = current, destination == .albums || destination == .artists else { return }
-        let group = LibraryGrouping.groups(tracks, by: destination).first { $0.tracks.contains { $0.id == track.id } }
-        search = ""
-        section = destination
-        selectedGroupID = group?.id
+    func browseCurrentAlbum() {
+        guard let track = current else { return }
+        if section != .albums { section = .albums }
+        if let album = groups.first(where: { $0.tracks.contains { $0.id == track.id } }) {
+            openGroup(album.id)
+        }
+    }
+
+    func browseArtist(_ artist: ArtistCredit) {
+        if section != .artists { section = .artists }
+        openGroup(artist.id)
     }
 
     @Published private(set) var savingCover = false
@@ -70,11 +107,15 @@ final class PlayerModel: NSObject, ObservableObject {
 
     @Published private(set) var currentID: String? { didSet { libraryDirty = true } }
     @Published private(set) var isPlaying = false
+    @Published private(set) var repeatsCurrentSong = false
+    private let repeatEntryID = UUID()
     let clock = PlaybackClock()
+    let sleepTimer = PlaybackSleepTimer()
     var position: Double {
         get { clock.position }
         set { clock.position = newValue }
     }
+    var livePlaybackPosition: Double { isPlaying ? (player?.currentTime ?? position) : position }
     @Published private(set) var artwork: NSImage?
     @Published private(set) var lyrics = Lyrics()
     @Published private(set) var loadingLyrics = false
@@ -83,16 +124,34 @@ final class PlayerModel: NSObject, ObservableObject {
     @Published private(set) var canDeleteLyrics = false
     @Published private(set) var hasUnsavedLyrics = false
     private var importedLyricsRoot: URL { storageURL.deletingPathExtension().appendingPathExtension("lyrics") }
-    @Published private(set) var savedLyricsTrackID: String?
-    private var savedLyricsNoticeTask: Task<Void, Never>?
     @Published private(set) var importing = false
     @Published var message: String?
-    @Published var selectedSongIDs: Set<String> = []
-    var selectedSongs: [Track] { visibleTracks.filter { selectedSongIDs.contains($0.id) } }
+    let songSelection = SongSelection()
+    var selectedSongIDs: Set<String> {
+        get { songSelection.ids }
+        set { songSelection.ids = newValue }
+    }
+    var hasSelectedVisibleSongs: Bool {
+        let ids = selectedSongIDs
+        return !ids.isEmpty && visibleTracks.contains { ids.contains($0.id) }
+    }
+    private var cachedSelectedSongs: [Track]?
+    private var cachedSelectionIDs: Set<String> = []
+    var selectedSongs: [Track] {
+        if selectedSongIDs.isEmpty { return [] }
+        if let cachedSelectedSongs, cachedSelectionIDs == selectedSongIDs { return cachedSelectedSongs }
+        let result = visibleTracks.filter { selectedSongIDs.contains($0.id) }
+        cachedSelectionIDs = selectedSongIDs
+        cachedSelectedSongs = result
+        return result
+    }
+    private var albumListSearch = ""
     @Published var search = "" {
         didSet {
-            cachedVisibleGroups = nil
+            if section == .albums && selectedGroupID == nil { albumListSearch = search }
+            if section != .albums || selectedGroupID == nil { cachedVisibleGroups = nil }
             cachedVisibleTracks = nil
+            cachedSelectedSongs = nil
         }
     }
     @Published var section: LibrarySection = .songs {
@@ -100,6 +159,7 @@ final class PlayerModel: NSObject, ObservableObject {
             selectedSongIDs.removeAll()
             selectedGroupID = nil
             selectedPlaylistID = nil
+            albumListSearch = ""
             search = ""
             invalidateLibraryViews()
         }
@@ -108,13 +168,36 @@ final class PlayerModel: NSObject, ObservableObject {
         didSet {
             selectedSongIDs.removeAll()
             cachedVisibleTracks = nil
+            cachedSelectedSongs = nil
+            cachedSortedTracks = nil
+            cachedVisibleGroups = nil
+            cachedSortedGroups = nil
         }
     }
-    @Published private(set) var playlists: [MusicPlaylist] = [] { didSet { cachedVisibleTracks = nil } }
+
+    func openGroup(_ id: String) {
+        selectedGroupID = id
+        search = ""
+    }
+
+    func closeGroup() {
+        selectedGroupID = nil
+        search = section == .albums ? albumListSearch : ""
+    }
+
+    @Published private(set) var playlists: [MusicPlaylist] = [] {
+        didSet {
+            cachedVisibleTracks = nil
+            cachedSelectedSongs = nil
+            cachedSortedTracks = nil
+        }
+    }
     @Published private(set) var selectedPlaylistID: UUID? {
         didSet {
             selectedSongIDs.removeAll()
             cachedVisibleTracks = nil
+            cachedSelectedSongs = nil
+            cachedSortedTracks = nil
         }
     }
     private var playlistsReadable = true
@@ -169,7 +252,7 @@ final class PlayerModel: NSObject, ObservableObject {
         } catch { message = "Couldn’t delete playlist. \(error.localizedDescription)" }
     }
     func updatePlaylistSongs(_ id: UUID, selected: Set<String>) throws {
-        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = playlists.firstIndex(where: { $0.id == id }), playlists[index].smartRules == nil else { return }
         var updated = playlists
         updated[index].trackIDs.removeAll { !selected.contains($0) }
         for track in tracks where selected.contains(track.id) { updated[index].add(track.id) }
@@ -177,7 +260,7 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     func addToPlaylist(_ track: Track, id: UUID) { addToPlaylist([track], id: id) }
     func addToPlaylist(_ songs: [Track], id: UUID) {
-        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = playlists.firstIndex(where: { $0.id == id }), playlists[index].smartRules == nil else { return }
         var updated = playlists
         for song in songs { updated[index].add(song.id) }
         do { try commitPlaylists(updated) } catch {
@@ -185,7 +268,7 @@ final class PlayerModel: NSObject, ObservableObject {
         }
     }
     func removeFromPlaylist(_ songs: [Track], id: UUID) {
-        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = playlists.firstIndex(where: { $0.id == id }), playlists[index].smartRules == nil else { return }
         var updated = playlists
         for song in songs { updated[index].remove(song.id) }
         do { try commitPlaylists(updated) } catch {
@@ -193,7 +276,7 @@ final class PlayerModel: NSObject, ObservableObject {
         }
     }
     func movePlaylistSong(_ track: Track, by offset: Int) {
-        guard let index = playlists.firstIndex(where: { $0.id == selectedPlaylistID }) else { return }
+        guard let index = playlists.firstIndex(where: { $0.id == selectedPlaylistID }), playlists[index].smartRules == nil else { return }
         var updated = playlists
         updated[index].move(track.id, by: offset)
         do { try commitPlaylists(updated) } catch {
@@ -210,11 +293,13 @@ final class PlayerModel: NSObject, ObservableObject {
         didSet {
             libraryDirty = true
             cachedVisibleTracks = nil
+            cachedSelectedSongs = nil
+            cachedSortedTracks = nil
         }
     }
     @Published private(set) var refreshing = false
     @Published private(set) var artworkRevision = 0
-    @Published var theme = "light" {
+    @Published var theme = "system" {
         didSet {
             libraryDirty = true
             save()
@@ -222,13 +307,35 @@ final class PlayerModel: NSObject, ObservableObject {
     }
 
     @Published private(set) var preparingPlayback = false
-    // Hidden debugging override; existing UI preferences no longer disable matching.
-    private var matchOutputRate: Bool {
-        UserDefaults.standard.object(forKey: "StillDebugMatchOutputSampleRate") as? Bool ?? true
+    let volumeControl = PlayerVolume()
+    var volume: Double {
+        get { volumeControl.value }
+        set { volumeControl.value = newValue.isFinite ? min(1, max(0, newValue)) : 1 }
+    }
+    private var volumeSaveTask: Task<Void, Never>?
+    @Published var matchOutputRate = UserDefaults.standard.object(forKey: "StillMatchOutputSampleRate") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(matchOutputRate, forKey: "StillMatchOutputSampleRate")
+            guard let track = current else { return }
+            let resume = isPlaying || preparingPlayback
+            select(track, autoplay: resume, startAt: player?.currentTime ?? position, continuingListen: true)
+        }
+    }
+    @Published var monoAudio = UserDefaults.standard.bool(forKey: "StillMonoAudio") {
+        didSet {
+            guard monoAudio != oldValue else { return }
+            UserDefaults.standard.set(monoAudio, forKey: "StillMonoAudio")
+            guard isPlaying || preparingPlayback else { return }
+            player?.synchronizeQueueBoundary()
+            guard let track = current else { return }
+            select(track, startAt: player?.currentTime ?? position, continuingListen: true)
+        }
     }
     private var retiringPlayers: [any AudioPlayback] = []
     private var deviceMonitor: OutputDeviceMonitor?
+    private var sleepObservers: [NSObjectProtocol] = []
     private var shuttingDown = false
+    private var systemSleeping = false
     private var player: (any AudioPlayback)?
     private let diagnostics: AudioDiagnostics
     private let outputRate: OutputSampleRate
@@ -262,20 +369,55 @@ final class PlayerModel: NSObject, ObservableObject {
         preparingPlayback = false
     }
     private func drainPlayers() async {
-        let retiring = retiringPlayers
-        retiringPlayers.removeAll()
-        for audio in retiring { await audio.fadeOutAndStop() }
+        while let audio = retiringPlayers.first {
+            await audio.fadeOutAndStop()
+            retiringPlayers.removeFirst()
+        }
     }
     private func restoreOutputRate() async { try? await outputRate.restore() }
 
+    private func systemWillSleep() {
+        guard !shuttingDown, !systemSleeping else { return }
+        systemSleeping = true
+        player?.synchronizeQueueBoundary()
+        let resume = isPlaying || preparingPlayback
+        let time = max(position, player?.currentTime ?? position)
+        if resume { audioOperation?.cancel() }
+        cancelPrefetch()
+        stopRendering()
+        // A pending gapless song also has a scheduled start time. Stop both
+        // nodes before sleep so neither can render against a stale clock.
+        for audio in retiringPlayers { audio.stop() }
+        position = time
+        preparingPlayback = resume
+        updateNowPlaying()
+        save()
+    }
+
+    private func systemDidWake() {
+        guard !shuttingDown, systemSleeping else { return }
+        systemSleeping = false
+        guard preparingPlayback else { return }
+        if let deadline = sleepTimer.deadline, deadline <= ContinuousClock().now {
+            pause()
+            return
+        }
+        recoverPlayback(matchRate: true)
+    }
+
     private func outputDeviceChanged(matchRate: Bool = true) {
-        guard !shuttingDown else { return }
+        guard !shuttingDown, !systemSleeping else { return }
         diagnostics.record(matchRate ? .deviceChanged : .engineConfigurationChanged)
+        recoverPlayback(matchRate: matchRate)
+    }
+
+    private func recoverPlayback(matchRate: Bool) {
         let resume = isPlaying || preparingPlayback
         // A configuration change can invalidate the engine's render timeline.
         // Keep the last observed position if its clock has already reset.
         let time = matchRate ? (player?.currentTime ?? position) : max(position, player?.currentTime ?? position)
         stopRendering()
+        position = time
         preparingPlayback = resume
         enqueueAudioOperation { [weak self] in
             guard let self else { return }
@@ -286,6 +428,10 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     func shutdown() async {
         shuttingDown = true
+        for observer in sleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        sleepObservers.removeAll()
+        sleepTimer.cancel()
+        volumeSaveTask?.cancel()
         folderScanTimer?.invalidate()
         folderScanTask?.cancel()
         deviceMonitor = nil
@@ -310,6 +456,7 @@ final class PlayerModel: NSObject, ObservableObject {
     private var artworkTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private let storageURL: URL
+    let libraryHealthScanner: LibraryHealthScanner
     private let persistence: LibraryPersistence
     private var listeningHistory = ListeningHistory()
     private var listenSession = ListenSession()
@@ -318,18 +465,36 @@ final class PlayerModel: NSObject, ObservableObject {
     private var loadingLibrary = true
     private var libraryReadable = true
     private var ticks = 0
-    @Published private(set) var queue = PlaybackQueue() { didSet { libraryDirty = true } }
+    struct QueueFeedback: Identifiable {
+        let id = UUID()
+        let message: String
+        fileprivate let previousQueue: PlaybackQueue
+    }
+
+    @Published private(set) var queueFeedback: QueueFeedback?
+    @Published private(set) var queue = PlaybackQueue() {
+        didSet {
+            libraryDirty = true
+            // Once playback advances or the queue is edited, an old snapshot is no longer safe to restore.
+            if queueFeedback != nil, oldValue != queue { queueFeedback = nil }
+        }
+    }
     private var choosingFiles = false
     private var trackIndex: [String: Track] = [:]
     private var cachedGroups: [LibraryGroup]?
     private var cachedVisibleGroups: [LibraryGroup]?
     private var cachedVisibleTracks: [Track]?
+    private var cachedSortedTracks: [Track]?
+    private var cachedSortedGroups: [LibraryGroup]?
     // MARK: - Library browsing and sorting
 
     private func invalidateLibraryViews() {
         cachedGroups = nil
         cachedVisibleGroups = nil
         cachedVisibleTracks = nil
+        cachedSelectedSongs = nil
+        cachedSortedTracks = nil
+        cachedSortedGroups = nil
     }
     var current: Track? { currentID.flatMap { trackIndex[$0] } }
     var groups: [LibraryGroup] {
@@ -341,13 +506,12 @@ final class PlayerModel: NSObject, ObservableObject {
     var selectedGroup: LibraryGroup? { groups.first { $0.id == selectedGroupID } }
     private var sortKey: String { section.rawValue + (selectedGroupID == nil ? "" : ".tracks") }
     var sortOptions: [LibrarySortField] { LibrarySortField.options(for: section, inGroup: selectedGroupID != nil) }
+    private var groupListSort: LibrarySort {
+        sortPreferences[section.rawValue] ?? LibrarySort(field: section == .albums ? .title : .name)
+    }
     var librarySort: LibrarySort {
-        sortPreferences[sortKey]
-            ?? LibrarySort(
-                field: selectedGroupID != nil && section == .albums
-                    ? .trackNumber
-                    : (section.isGrouped && selectedGroupID == nil ? (section == .albums ? .title : .name) : .dateAdded)
-            )
+        if section.isGrouped && selectedGroupID == nil { return groupListSort }
+        return sortPreferences[sortKey] ?? LibrarySort(field: section == .albums ? .trackNumber : .dateAdded)
     }
     func setSortField(_ field: LibrarySortField) {
         guard sortOptions.contains(field) else { return }
@@ -360,18 +524,22 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     var visibleGroups: [LibraryGroup] {
         if let cachedVisibleGroups { return cachedVisibleGroups }
-        let result = librarySort.groups(
-            groups.filter {
-                search.isEmpty || "\($0.title) \($0.subtitle)".localizedCaseInsensitiveContains(search)
-                    || $0.tracks.contains(where: matchesSearch)
-            })
+        if cachedSortedGroups == nil { cachedSortedGroups = groupListSort.groups(groups) }
+        let query = section == .albums ? albumListSearch : search
+        let result = cachedSortedGroups!.filter {
+            query.isEmpty || "\($0.title) \($0.subtitle)".localizedCaseInsensitiveContains(query)
+                || $0.tracks.contains { matchesSearch($0, query: query) }
+        }
         cachedVisibleGroups = result
         return result
     }
     private func matchesSearch(_ track: Track) -> Bool {
-        search.isEmpty
+        matchesSearch(track, query: search)
+    }
+    private func matchesSearch(_ track: Track, query: String) -> Bool {
+        query.isEmpty
             || "\(track.title) \(track.artist) \(track.album) \(track.albumArtist ?? "") \(track.genre ?? "") \(track.composer ?? "")"
-                .localizedCaseInsensitiveContains(search)
+                .localizedCaseInsensitiveContains(query)
     }
     var visibleTracks: [Track] {
         if let cachedVisibleTracks { return cachedVisibleTracks }
@@ -381,17 +549,53 @@ final class PlayerModel: NSObject, ObservableObject {
             cachedVisibleTracks = result
             return result
         }
-        if section == .playlist {
-            let result = (selectedPlaylist?.trackIDs ?? []).compactMap { trackIndex[$0] }.filter(matchesSearch)
+        if section.isDiscovery {
+            let result = LocalDiscovery.tracks(in: section, tracks: tracks, favorites: favoriteIDs, history: listeningHistory).filter(matchesSearch)
             cachedVisibleTracks = result
             return result
         }
-        let base =
-            selectedGroup?.tracks ?? (section == .favorites ? tracks.filter { favoriteIDs.contains($0.id) } : tracks)
-        let result = librarySort.tracks(base.filter(matchesSearch), library: tracks)
+        if section == .playlist {
+            let base = selectedPlaylist?.smartRules.map { rules in
+                tracks.filter { rules.matches($0, favorites: favoriteIDs, history: listeningHistory) }
+            } ?? (selectedPlaylist?.trackIDs ?? []).compactMap { trackIndex[$0] }
+            let result = base.filter(matchesSearch)
+            cachedVisibleTracks = result
+            return result
+        }
+        // Search only filters the stable sorted order; typing does not sort the library again.
+        if cachedSortedTracks == nil {
+            let base: [Track]
+            if section.isGrouped {
+                base = selectedGroup?.tracks ?? []
+            } else if section == .favorites {
+                base = tracks.filter { favoriteIDs.contains($0.id) }
+            } else {
+                base = tracks
+            }
+            cachedSortedTracks = librarySort.tracks(base, library: tracks)
+        }
+        let result = search.isEmpty ? cachedSortedTracks! : cachedSortedTracks!.filter(matchesSearch)
         cachedVisibleTracks = result
         return result
     }
+    func saveSmartPlaylist(name: String, rules: SmartPlaylistRules, id: UUID?) throws {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !playlists.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(clean) == .orderedSame }) else {
+            throw NSError(domain: "StillPlaylists", code: 4, userInfo: [NSLocalizedDescriptionKey: "Enter a unique playlist name."])
+        }
+        var updated = playlists
+        if let id, let index = updated.firstIndex(where: { $0.id == id }) {
+            updated[index].name = clean
+            updated[index].smartRules = rules
+        } else {
+            var playlist = MusicPlaylist(name: clean)
+            playlist.smartRules = rules
+            updated.append(playlist)
+        }
+        try commitPlaylists(updated)
+        if let saved = updated.first(where: { $0.name == clean }) { openPlaylist(saved.id) }
+    }
+
     // MARK: - Queue and playback commands
 
     func play(_ track: Track) {
@@ -400,17 +604,31 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     func enqueue(_ track: Track, next: Bool) { enqueue([track], next: next) }
     func enqueue(_ songs: [Track], next: Bool) {
-        guard !songs.isEmpty else { return }
+        guard let first = songs.first else { return }
         player?.synchronizeQueueBoundary()
-        if let current, queue.current?.trackID != current.id { queue.reset(tracks.map(\.id), startingAt: current.id) }
+        let previousQueue = queue
+        var updatedQueue = queue
+        if let current, updatedQueue.current?.trackID != current.id {
+            updatedQueue.reset(tracks.map(\.id), startingAt: current.id)
+        }
         // Inserting next repeatedly reverses order, so visit the selection backwards.
-        for song in next ? Array(songs.reversed()) : songs { queue.enqueue(song.id, next: next) }
+        for song in next ? Array(songs.reversed()) : songs { updatedQueue.enqueue(song.id, next: next) }
+        queue = updatedQueue
+        let description = songs.count == 1 ? first.title : songCountLabel(songs.count)
+        let message = next ? "Playing next · \(description)" : "Added to queue · \(description)"
+        queueFeedback = QueueFeedback(message: message, previousQueue: previousQueue)
         refreshScheduledNext()
     }
     func toggleShuffle() {
         player?.synchronizeQueueBoundary()
         queue.toggleShuffle()
         refreshScheduledNext()
+    }
+    func toggleRepeatSong() {
+        guard current != nil else { return }
+        player?.synchronizeQueueBoundary()
+        repeatsCurrentSong.toggle()
+        if let player, isPlaying || preparingPlayback { preloadNext(on: player) }
     }
     func removeQueueEntry(_ id: UUID) {
         player?.synchronizeQueueBoundary()
@@ -419,8 +637,25 @@ final class PlayerModel: NSObject, ObservableObject {
     }
     func clearQueue() {
         player?.synchronizeQueueBoundary()
+        let count = queue.upcomingCount
+        guard count > 0 else { return }
+        let previousQueue = queue
         queue.clearUpcoming()
+        queueFeedback = QueueFeedback(
+            message: "Cleared \(songCountLabel(count)) from Up Next", previousQueue: previousQueue)
         refreshScheduledNext()
+    }
+
+    func undoQueueEdit(_ id: UUID) {
+        player?.synchronizeQueueBoundary()
+        guard let feedback = queueFeedback, feedback.id == id else { return }
+        queueFeedback = nil
+        queue = feedback.previousQueue
+        refreshScheduledNext()
+    }
+
+    func dismissQueueFeedback(_ id: UUID) {
+        if queueFeedback?.id == id { queueFeedback = nil }
     }
     func moveQueueEntries(from offsets: IndexSet, to destination: Int) {
         // Capture stable IDs before a just-rendered boundary advances the queue.
@@ -432,7 +667,7 @@ final class PlayerModel: NSObject, ObservableObject {
         refreshScheduledNext()
     }
     func playQueueEntry(_ id: UUID) {
-        if let trackID = queue.jump(to: id), let track = tracks.first(where: { $0.id == trackID }) { select(track) }
+        if let trackID = queue.jump(to: id), let track = trackIndex[trackID] { select(track) }
     }
     private var prefetch: (url: URL, task: Task<(StreamingAudio, AVAudioPCMBuffer?), Error>)?
     private func cancelPrefetch() {
@@ -440,7 +675,13 @@ final class PlayerModel: NSObject, ObservableObject {
         prefetch = nil
     }
     private func preloadNext(on audio: any AudioPlayback) {
-        guard let entry = queue.nextEntry, let track = trackIndex[entry.trackID] else {
+        let target: (id: UUID, track: Track)?
+        if repeatsCurrentSong {
+            target = current.map { (repeatEntryID, $0) }
+        } else {
+            target = queue.nextEntry.flatMap { entry in trackIndex[entry.trackID].map { (entry.id, $0) } }
+        }
+        guard let (id, track) = target else {
             audio.clearNext()
             cancelPrefetch()
             return
@@ -466,12 +707,12 @@ final class PlayerModel: NSObject, ObservableObject {
             return
         }
         cancelPrefetch()
-        guard audio.upcomingEntryID != entry.id else { return }
+        guard audio.upcomingEntryID != id else { return }
         guard let file = try? ExtendedAudio.readyFile(track.url) else {
             audio.clearNext()
             return
         }
-        _ = audio.preload(file, id: entry.id)
+        _ = audio.preload(file, id: id)
     }
     private func refreshScheduledNext() {
         save()
@@ -536,11 +777,23 @@ final class PlayerModel: NSObject, ObservableObject {
             storageURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Still/library.json")
         }
+        libraryHealthScanner = LibraryHealthScanner(
+            cacheURL: storageURL.deletingPathExtension().appendingPathExtension("health-cache.json"))
         persistence = LibraryPersistence(url: storageURL)
         diagnostics = AudioDiagnostics(
             storageURL: storageURL.deletingPathExtension().appendingPathExtension("audio-diagnostics.json"))
         outputRate = OutputSampleRate(diagnostics: diagnostics)
         super.init()
+        volumeControl.onChange = { [weak self] value in
+            guard let self else { return }
+            self.player?.volume = Float(value)
+            self.libraryDirty = true
+            self.volumeSaveTask?.cancel()
+            self.volumeSaveTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                self?.save()
+            }
+        }
         diagnostics.record(.sessionStarted)
         do { playlists = try PlaylistStorage.load(from: playlistsURL) } catch {
             playlistsReadable = false
@@ -557,9 +810,8 @@ final class PlayerModel: NSObject, ObservableObject {
             queue = saved.queue ?? PlaybackQueue()
             sortPreferences = saved.sortPreferences ?? [:]
             favoriteIDs = saved.favoriteIDs ?? []
-            theme = saved.theme == "black" ? "black" : "light"
-            // Volume is controlled by macOS now. Ignore legacy app-volume values
-            // so a removed control cannot silently attenuate playback.
+            theme = ["system", "light", "black"].contains(saved.theme ?? "") ? saved.theme! : "system"
+            volume = saved.volume.isFinite ? Double(min(1, max(0, saved.volume))) : 1
             if let track = tracks.first(where: { $0.id == saved.currentID }) ?? tracks.first {
                 select(track, autoplay: false, startAt: saved.currentID == track.id ? saved.position : 0)
             }
@@ -584,6 +836,15 @@ final class PlayerModel: NSObject, ObservableObject {
         }
         folderScanTimer?.tolerance = 15
         deviceMonitor = OutputDeviceMonitor { [weak self] in self?.outputDeviceChanged() }
+        let workspaceNotifications = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            workspaceNotifications.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.systemWillSleep() }
+            },
+            workspaceNotifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.systemDidWake() }
+            },
+        ]
         configureRemoteCommands()
         refreshMetadata(onlyUnindexed: true)
     }
@@ -592,7 +853,7 @@ final class PlayerModel: NSObject, ObservableObject {
 
     func rescanFoldersIfNeeded(force: Bool = false) {
         guard !shuttingDown, !importing, folderScanTask == nil,
-            (force || Date().timeIntervalSince(lastFolderScan) >= 300), !watchedFolders.paths.isEmpty
+            (force || Date().timeIntervalSince(lastFolderScan) >= 60), (!watchedFolders.paths.isEmpty || !tracks.isEmpty)
         else { return }
         scanningFolders = true
         lastFolderScan = Date()
@@ -615,14 +876,17 @@ final class PlayerModel: NSObject, ObservableObject {
             let additions = result.tracks.filter { !existing.contains($0.id) }
             tracks.append(contentsOf: additions)
             let snapshot = tracks
-            let repair = Task.detached(priority: .utility) { LibraryReconciliation.replacements(in: snapshot) }
+            let repair = Task.detached(priority: .utility) { LibraryReconciliation.inspect(snapshot) }
             let replacements = await withTaskCancellationHandler {
                 await repair.value
             } onCancel: {
                 repair.cancel()
             }
             guard !Task.isCancelled, !shuttingDown else { return }
-            if !preparingPlayback { reconcileLibraryPaths(replacements, snapshot: snapshot) }
+            if !preparingPlayback {
+                reconcileLibraryPaths(replacements.replacements, snapshot: snapshot)
+                removeDeletedLibraryFiles(replacements.deletedIDs, snapshot: snapshot)
+            }
             if currentID == nil, let first = tracks.first { select(first, autoplay: false) }
             save()
         }
@@ -642,7 +906,7 @@ final class PlayerModel: NSObject, ObservableObject {
                 try LibraryStorage.save(
                     LibrarySnapshot(
                         tracks: tracks, currentID: currentID, position: position,
-                        volume: 1, favoriteIDs: favoriteIDs, theme: theme, sortPreferences: sortPreferences,
+                        volume: Float(volume), favoriteIDs: favoriteIDs, theme: theme, sortPreferences: sortPreferences,
                         queue: queue, listeningHistory: listeningHistory), to: backup)
             }
         } catch {
@@ -664,6 +928,47 @@ final class PlayerModel: NSObject, ObservableObject {
         // The currently open audio file can continue playing; no graph restart.
         refreshScheduledNext()
     }
+
+    private func removeDeletedLibraryFiles(_ ids: Set<String>, snapshot: [Track]) {
+        guard libraryReadable, playlistsReadable else { return }
+        let checked = Dictionary(snapshot.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let deleted = ids.filter { id in
+            // Recheck existence before committing in case a file was restored during the scan.
+            trackIndex[id] == checked[id] && trackIndex[id] != nil
+                && LibraryReconciliation.isMissing(URL(fileURLWithPath: id))
+        }
+        guard !deleted.isEmpty else { return }
+        var updated = playlists
+        for index in updated.indices {
+            for id in deleted { updated[index].remove(id) }
+        }
+        do { try commitPlaylists(updated) } catch {
+            message = "Couldn’t update playlists for deleted songs. \(error.localizedDescription)"
+            return
+        }
+        player?.synchronizeQueueBoundary()
+        if let id = currentID, deleted.contains(id) {
+            stop()
+            currentID = nil
+            position = 0
+            artworkTask?.cancel()
+            lyricsTask?.cancel()
+            artwork = nil
+            lyrics = Lyrics()
+            loadingLyrics = false
+            canDeleteLyrics = false
+            hasUnsavedLyrics = false
+        }
+        for id in deleted { queue.remove(id) }
+        favoriteIDs.subtract(deleted)
+        selectedSongIDs.subtract(deleted)
+        tracks.removeAll { deleted.contains($0.id) }
+        cancelPrefetch()
+        refreshScheduledNext()
+        updateNowPlaying()
+    }
+
+    private(set) var songDeletionCount = 0
 
     var canDeleteSong: Bool {
         libraryReadable && playlistsReadable && !loadingLibrary && !importing && !scanningFolders
@@ -706,14 +1011,14 @@ final class PlayerModel: NSObject, ObservableObject {
             loadingLyrics = false
             canDeleteLyrics = false
             hasUnsavedLyrics = false
-            savedLyricsTrackID = nil
         }
+        songDeletionCount += 1
         tracks.removeAll { $0.id == song.id }
         cancelPrefetch()
         refreshScheduledNext()
         updateNowPlaying()
         save()
-        message = persistenceWarning ?? "Deleted “\(song.title)” and its audio file."
+        if let persistenceWarning { message = persistenceWarning }
     }
 
     func chooseFiles() {
@@ -794,6 +1099,7 @@ final class PlayerModel: NSObject, ObservableObject {
     }
 
     private func startPlayback(_ track: Track, at seconds: Double, matchRate: Bool = true) async {
+        guard !systemSleeping else { return }
         preparingPlayback = true
         do {
             let extended = ExtendedAudio.extensions.contains(track.url.pathExtension.lowercased())
@@ -834,7 +1140,9 @@ final class PlayerModel: NSObject, ObservableObject {
             guard !Task.isCancelled, currentID == track.id else { return }
             let audio: any AudioPlayback
             if let stream {
-                let streaming = try StreamPlayback(decoder: stream.0, first: stream.1, duration: track.duration, equalizer: equalizer)
+                let streaming = try StreamPlayback(
+                    decoder: stream.0, first: stream.1, duration: track.duration,
+                    equalizer: equalizer, monoAudio: monoAudio)
                 streaming.onFailure = { [weak self, weak streaming] error in
                     guard let self, let streaming, self.player === streaming else { return }
                     self.pause()
@@ -843,16 +1151,24 @@ final class PlayerModel: NSObject, ObservableObject {
                 audio = streaming
                 adoptedStream = true
             } else {
-                audio = try EnginePlayback(file: file!, equalizer: equalizer)
+                audio = try EnginePlayback(file: file!, equalizer: equalizer, monoAudio: monoAudio)
             }
-            audio.volume = 1
+            audio.volume = Float(volume)
             audio.onNeedsNext = { [weak self, weak audio] in
                 guard let self, let audio, self.player === audio else { return }
                 self.preloadNext(on: audio)
             }
             audio.onAdvance = { [weak self, weak audio] entryID in
-                guard let self, let audio, self.player === audio, self.queue.nextEntry?.id == entryID,
-                    let id = self.queue.advance(), let track = self.tracks.first(where: { $0.id == id })
+                guard let self, let audio, self.player === audio else { return }
+                if entryID == self.repeatEntryID {
+                    self.listenSession.reset()
+                    self.position = audio.currentTime
+                    self.updateNowPlaying()
+                    self.save()
+                    return
+                }
+                guard self.queue.nextEntry?.id == entryID,
+                    let id = self.queue.advance(), let track = self.trackIndex[id]
                 else { return }
                 self.diagnostics.record(.gaplessAdvance)
                 self.listenSession.reset()
@@ -867,7 +1183,9 @@ final class PlayerModel: NSObject, ObservableObject {
             audio.onCompletion = { [weak self, weak audio] in
                 guard let self, let audio, self.player === audio else { return }
                 self.isPlaying = false
-                if self.hasNext {
+                if self.repeatsCurrentSong, let track = self.current {
+                    self.select(track)
+                } else if self.hasNext {
                     self.next()
                 } else {
                     self.stopRendering()
@@ -891,12 +1209,8 @@ final class PlayerModel: NSObject, ObservableObject {
             isPlaying = true
             preparingPlayback = false
             diagnostics.record(.engineStarted, sourceRate: sourceRate, outputRate: audio.outputRate)
-        } catch is CancellationError {
-            // A newer operation decides whether to restore; do not bounce the rate between tracks.
-            stopRendering()
-            await drainPlayers()
         } catch {
-            // Ignore an obsolete file-open failure after the user chose another song.
+            // The operation that canceled this start owns playback state and teardown.
             guard !Task.isCancelled, currentID == track.id else { return }
             message = "Couldn’t play this song. \(error.localizedDescription)"
             diagnostics.record(.playbackFailed, status: AudioDiagnostics.statusCode(error))
@@ -991,8 +1305,6 @@ final class PlayerModel: NSObject, ObservableObject {
 
     private func editEmbeddedLyrics(_ replacement: Lyrics?, track: Track) {
         lyricsTask?.cancel()
-        savedLyricsNoticeTask?.cancel()
-        savedLyricsTrackID = nil
         loadingLyrics = false
         savingLyrics = true
         let root = importedLyricsRoot
@@ -1012,13 +1324,6 @@ final class PlayerModel: NSObject, ObservableObject {
                     lyrics = replacement ?? Lyrics()
                     hasUnsavedLyrics = false
                     canDeleteLyrics = replacement != nil
-                    if replacement != nil {
-                        savedLyricsTrackID = track.id
-                        savedLyricsNoticeTask = Task { [weak self] in
-                            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                            self?.savedLyricsTrackID = nil
-                        }
-                    }
                 }
             } catch {
                 message =
@@ -1046,8 +1351,6 @@ final class PlayerModel: NSObject, ObservableObject {
     }
 
     private func loadLyrics(_ track: Track, requestedOnline: Bool = false) {
-        savedLyricsNoticeTask?.cancel()
-        savedLyricsTrackID = nil
         lyricsTask?.cancel()
         lyrics = Lyrics()
         canDeleteLyrics = false
@@ -1169,6 +1472,13 @@ final class PlayerModel: NSObject, ObservableObject {
 
     // MARK: - Transport controls
 
+    func startSleepTimer(for duration: Duration) {
+        sleepTimer.start(for: duration) { [weak self] in
+            guard let self, self.isPlaying || self.preparingPlayback else { return }
+            self.pause()
+        }
+    }
+
     func pause() {
         listenSession.interrupt()
         cancelPrefetch()
@@ -1190,7 +1500,7 @@ final class PlayerModel: NSObject, ObservableObject {
     }
 
     func next() {
-        if let id = queue.advance(), let track = tracks.first(where: { $0.id == id }) { select(track) }
+        if let id = queue.advance(), let track = trackIndex[id] { select(track) }
     }
 
     func previous() {
@@ -1199,7 +1509,7 @@ final class PlayerModel: NSObject, ObservableObject {
             seek(to: 0)
             return
         }
-        if let id = queue.previous(), let track = tracks.first(where: { $0.id == id }) {
+        if let id = queue.previous(), let track = trackIndex[id] {
             select(track)
         } else {
             seek(to: 0)
@@ -1236,7 +1546,7 @@ final class PlayerModel: NSObject, ObservableObject {
         let snapshot =
             libraryDirty
             ? LibrarySnapshot(
-                tracks: tracks, currentID: currentID, position: position, volume: 1, favoriteIDs: favoriteIDs,
+                tracks: tracks, currentID: currentID, position: position, volume: Float(volume), favoriteIDs: favoriteIDs,
                 theme: theme, sortPreferences: sortPreferences, queue: queue, listeningHistory: listeningHistory) : nil
         libraryDirty = false
         persistence.submit(library: snapshot, position: PlaybackPosition(currentID: currentID, position: position)) {
@@ -1259,8 +1569,10 @@ final class PlayerModel: NSObject, ObservableObject {
         {
             listeningHistory.record(current.id)
             libraryDirty = true
-            if section == .onRepeat {
+            if section.isDiscovery || selectedPlaylist?.smartRules != nil {
                 cachedVisibleTracks = nil
+                cachedSelectedSongs = nil
+                cachedSortedTracks = nil
                 objectWillChange.send()
             }
             save()
@@ -1270,8 +1582,10 @@ final class PlayerModel: NSObject, ObservableObject {
         historyRefreshTicks += 1
         if historyRefreshTicks >= 240 {
             historyRefreshTicks = 0
-            if section == .onRepeat {
+            if section.isDiscovery || selectedPlaylist?.smartRules != nil {
                 cachedVisibleTracks = nil
+                cachedSelectedSongs = nil
+                cachedSortedTracks = nil
                 objectWillChange.send()
             }
         }

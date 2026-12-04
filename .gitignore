@@ -32,3 +32,6 @@ xcuserdata/
 *.jks
 *.keystore
 *.mobileprovision
+
+# Desktop Python bytecode
+/desktop/**/__pycache__/

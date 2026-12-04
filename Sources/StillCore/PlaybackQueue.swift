@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PlaybackQueue: Codable {
+public struct PlaybackQueue: Codable, Equatable {
     public struct Entry: Identifiable, Equatable, Codable {
         public let id: UUID
         init(trackID: String) {
@@ -15,6 +15,7 @@ public struct PlaybackQueue: Codable {
     private var order: [UUID] = []
     public var current: Entry? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
     public var upcoming: [Entry] { Array(items.dropFirst(currentIndex + 1)) }
+    public var upcomingCount: Int { max(0, items.count - currentIndex - 1) }
     public var nextEntry: Entry? { hasNext ? items[(currentIndex + 1) % items.count] : nil }
     public var hasNext: Bool { currentIndex + 1 < items.count }
 

@@ -26,7 +26,7 @@ import AVFoundation
         }
     }
     public func updateEqualizer(_ settings: EqualizerSettings) -> Bool {
-        EqualizerGraph.update(engine, settings: settings)
+        PlaybackGraph.updateEqualizer(engine, settings: settings)
     }
     public var currentTime: Double {
         guard node.isPlaying, let render = node.lastRenderTime, render.isSampleTimeValid || render.isHostTimeValid,
@@ -35,7 +35,10 @@ import AVFoundation
         return min(duration, max(0, offset + Double(time.sampleTime) / time.sampleRate))
     }
 
-    public init(file: AVAudioFile, engine: AVAudioEngine = AVAudioEngine(), equalizer: EqualizerSettings = .init()) throws {
+    public init(
+        file: AVAudioFile, engine: AVAudioEngine = AVAudioEngine(),
+        equalizer: EqualizerSettings = .init(), monoAudio: Bool = false
+    ) throws {
         self.file = file
         self.engine = engine
         let output =
@@ -45,9 +48,11 @@ import AVFoundation
         engine.attach(node)
         engine.attach(standby)
         // The graph uses 32-bit float internally, which represents up to 24-bit PCM exactly.
-        // 32-bit integer sources are not claimed to be bit-exact. EQ is opt-in.
+        // 32-bit integer sources are not claimed to be bit-exact. EQ and mono are opt-in.
         // At matching rates, source -> mixer -> output has no sample-rate conversion node.
-        EqualizerGraph.connect(engine, sources: [node, standby], format: file.processingFormat, settings: equalizer)
+        PlaybackGraph.connect(
+            engine, sources: [node, standby], format: file.processingFormat,
+            equalizer: equalizer, monoAudio: monoAudio)
         if !engine.isInManualRenderingMode {
             engine.connect(engine.mainMixerNode, to: engine.outputNode, format: output)
         }
@@ -142,7 +147,7 @@ import AVFoundation
             completionCallbackType: engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
         ) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self, self.generation == generation else { return }
+                guard let self, self.generation == generation, self.engine.isRunning else { return }
                 self.complete(token: token)
             }
         }

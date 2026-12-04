@@ -29,6 +29,8 @@ struct ArtworkThumbnail: View {
     var revision = 0
     var fallbackIcon = "music.note"
     @ComponentState private var image: NSImage?
+    @Environment(\.displayScale) private var displayScale
+    private var pixelSize: Int { min(512, max(1, Int(ceil(size * displayScale)))) }
 
     var body: some View {
         Group {
@@ -43,10 +45,18 @@ struct ArtworkThumbnail: View {
         }
         .frame(width: size, height: size).clipped().clipShape(RoundedRectangle(cornerRadius: 5))
         .accessibilityHidden(true)
-        .task(id: urls.map(\.path).joined(separator: "\u{0}") + String(revision)) {
+        .task(id: urls.map(\.path).joined(separator: "\u{0}") + String(revision) + ":" + String(pixelSize)) {
             image = nil
+            // Cached artwork appears immediately. Skip cold reads for rows that fly past.
+            if let first = urls.first,
+                let cached = ArtworkStore.shared.cachedImage(for: first, maxPixelSize: pixelSize) {
+                image = cached
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
             for url in urls {
-                let loaded = await ArtworkStore.shared.image(for: url)
+                guard !Task.isCancelled else { return }
+                let loaded = await ArtworkStore.shared.image(for: url, maxPixelSize: pixelSize)
                 guard !Task.isCancelled else { return }
                 if let loaded {
                     image = loaded

@@ -1,21 +1,33 @@
 import Foundation
 
-/// Local qualified listens, retained for the rolling On Repeat window.
+/// Rolling qualified listens plus a durable last-played date for local discovery.
 public struct ListeningHistory: Codable {
     public struct Play: Codable {
         public var trackID: String
         public var date: Date
     }
     public private(set) var plays: [Play] = []
+    public private(set) var lastPlayed: [String: Date] = [:]
     public init() {}
+    private enum CodingKeys: String, CodingKey { case plays, lastPlayed }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        plays = try values.decode([Play].self, forKey: .plays)
+        lastPlayed = try values.decodeIfPresent([String: Date].self, forKey: .lastPlayed) ?? [:]
+        for play in plays { lastPlayed[play.trackID] = max(lastPlayed[play.trackID] ?? .distantPast, play.date) }
+    }
     public mutating func record(_ trackID: String, at now: Date = Date()) {
         prune(at: now)
+        lastPlayed[trackID] = max(lastPlayed[trackID] ?? .distantPast, now)
         plays.append(Play(trackID: trackID, date: now))
     }
     public mutating func prune(at now: Date = Date()) {
         plays.removeAll { $0.date <= now.addingTimeInterval(-30 * 86400) || $0.date > now }
     }
     public mutating func reconcilePaths(_ replacements: [String: String]) {
+        for (old, new) in replacements {
+            if let date = lastPlayed.removeValue(forKey: old) { lastPlayed[new] = max(lastPlayed[new] ?? .distantPast, date) }
+        }
         for index in plays.indices { plays[index].trackID = replacements[plays[index].trackID] ?? plays[index].trackID }
     }
     public func rankedIDs(available: Set<String>, at now: Date = Date(), limit: Int = 30) -> [String] {

@@ -83,3 +83,37 @@ struct PlaylistSongsSheet: View {
             .onAppear { selected = Set(playlist.trackIDs) }
     }
 }
+
+struct SmartPlaylistSheet: View {
+    @ObservedObject var model: PlayerModel
+    let playlist: MusicPlaylist?
+    @Environment(\.dismiss) private var dismiss
+    @PlaylistState private var name = ""
+    @PlaylistState private var rules = SmartPlaylistRules()
+    @PlaylistState private var error: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(playlist == nil ? "Create smart playlist" : "Edit smart playlist").font(.title2.bold())
+            TextField("Playlist name", text: $name)
+            Text("Songs must match all rules. Leave a text field empty to match any value.").font(.callout).foregroundStyle(.secondary)
+            TextField("Artist contains", text: $rules.artist)
+            TextField("Genre contains", text: $rules.genre)
+            Toggle("Favorites only", isOn: $rules.favoritesOnly)
+            Toggle("No recorded qualified listen", isOn: $rules.neverPlayedOnly)
+            Text("Listening history is local to Still. History discarded before this update cannot be recovered.").font(.caption).foregroundStyle(.secondary)
+            Text(rules.explanation).font(.caption)
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    rules.artist = rules.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                    rules.genre = rules.genre.trimmingCharacters(in: .whitespacesAndNewlines)
+                    do { try model.saveSmartPlaylist(name: name, rules: rules, id: playlist?.id); dismiss() }
+                    catch { self.error = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.textFieldStyle(.roundedBorder).padding(24).frame(width: 430)
+            .onAppear { name = playlist?.name ?? ""; rules = playlist?.smartRules ?? SmartPlaylistRules() }
+    }
+}

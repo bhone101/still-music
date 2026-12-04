@@ -14,7 +14,7 @@ ROOT_FILES = {
 SOURCE_DIRS = {".github", "Docs", "Resources", "Sources", "Tests", "Vendor"}
 SCRIPTS = {
     "build-app.sh", "build-taglib.sh", "build-dmg.sh", "check.sh", "make-icon.swift",
-    "package-source.sh", "package-source.py", "build-decoder.sh", "notarize-release.sh",
+    "package-source.sh", "package-source.py", "build-decoder.sh", "notarize-release.sh", "check-selection.sh",
 }
 PRIVATE_SUFFIXES = {".p12", ".pfx", ".key", ".pem", ".jks", ".keystore", ".mobileprovision"}
 EXCLUDED_PARTS = {".git", ".build", "build", ".swiftpm", ".android-tools", "android", "__pycache__", "xcuserdata"}
@@ -26,17 +26,18 @@ def main():
         cwd=ROOT, check=True, stdout=subprocess.PIPE,
     )
     names = sorted(set(result.stdout.decode("utf-8").rstrip("\0").split("\0")))
+    deleted = subprocess.run(
+        ["git", "ls-files", "--deleted", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE,
+    ).stdout.decode("utf-8").split("\0")
     names = [
         name for name in names
-        if Path(name).parts[0] != "android"
-        and name not in {"scripts/build-android.sh", "scripts/profile-android.sh"}
+        if name not in deleted and Path(name).parts[0] not in {"android", "desktop"}
+        and name not in {"scripts/build-android.sh", "scripts/profile-android.sh", ".github/workflows/desktop.yml"}
     ]
     rejected = []
     for name in names:
         path = Path(name)
         # This archive is intentionally macOS-only; the repository also tracks Android.
-        if path.parts[0] == "android" or name in {"scripts/build-android.sh", "scripts/profile-android.sh"}:
-            continue
         allowed = name in ROOT_FILES or path.parts[0] in SOURCE_DIRS
         allowed |= len(path.parts) == 2 and path.parts[0] == "scripts" and path.name in SCRIPTS
         private = path.suffix.lower() in PRIVATE_SUFFIXES or path.name.startswith(".env")
