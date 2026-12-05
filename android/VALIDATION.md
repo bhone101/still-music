@@ -83,3 +83,47 @@ Manual acceptance still required on an Android device:
 - Confirm file deletion still requires explicit confirmation and folder access where needed.
 
 Device inspection was not performed during this redesign because ADB access was not approved. Build/lint/host tests cannot establish visual correctness, touch behavior, or audio quality on a phone.
+
+## 0.9 playback and library parity
+
+The host regression suite covers lossless PCM pass-through at Flat, mono channel
+averaging, automatic headroom, standard and RF64 PCM headers, Repeat Song
+persistence, artist grouping, smart playlists, and migration and repair of
+qualified listening history. Use the build script to run the suite and lint.
+
+For phone acceptance, update 0.8 in place before testing. Check these workflows:
+
+1. On a split stereo fixture, enable Mono and check both channels. Use the EQ
+   presets and custom gains with earphones and the speaker. Compare Flat and
+   disabled at the same volume. After switching EQ, check that playback
+   continues from the same position.
+2. Repeat the current song, skip manually, then use End of song with Repeat
+   enabled. The timer should pause at the boundary and clear while keeping the
+   Repeat Song preference. Exercise Clear upcoming and Undo with shuffled
+   duplicate songs, then close and reopen the app.
+3. Play and seek APE, WavPack and CAF from internal storage and a removable
+   folder. For gapless testing, split continuous audio into adjacent files and
+   record the boundary with EQ on and off. Include a same-format pair and a
+   transition between sample rates. Record gaps, playback errors, output route
+   and handset model.
+4. Check background playback and media controls with the screen off, audio
+   focus interruptions, Bluetooth and USB route changes, unplug-to-pause, and
+   Android Auto browsing and search.
+5. Move a tagged track to another imported folder and check its playlist,
+   playable queue, favorite and listening history. Try ambiguous duplicate
+   metadata and a disconnected drive. Exercise cancellable Library Health with
+   a corrupt copy and confirm the original file stays untouched.
+6. Check large type and TalkBack while navigating an artist collaboration, opening
+   a smart playlist or the queue, changing EQ, and renaming/reordering a playlist.
+
+### Output sample rate
+
+The PCM processor preserves the input sample rate. Android's shared mixer is
+responsible for routing and may resample for speakers, Bluetooth and USB.
+The app's source sample-rate label describes the file. Android 14+ offers
+[preferred mixer formats on compatible USB audio routes](https://developer.android.com/media/platform/improve-audio-playback).
+A requested USB format must match the stream's sample rate, encoding and channel
+mask and be supported by the route. The preview uses Media3's normal output path.
+Verify DAC behavior against the device's reported output rate on a physical
+route using known 44.1, 48 and 96 kHz sources, and record any interruptions on
+route changes. The app does not request an exclusive or bit-perfect mixer.

@@ -10,8 +10,12 @@ android {
         applicationId = "com.stillmusic.player"
         minSdk = 28
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.8.0"
+        versionCode = 17
+        versionName = "0.9.1"
+    }
+    sourceSets.getByName("main") {
+        jniLibs.srcDir(layout.buildDirectory.dir("generated/still-codecs/jniLibs"))
+        assets.srcDir(layout.buildDirectory.dir("generated/still-codecs/assets"))
     }
     buildFeatures { compose = true }
     testOptions.unitTests.all { it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2") }
@@ -46,3 +50,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1") { exclude(group = "org.robolectric", module = "nativeruntime-dist-compat") }
 }
+
+val buildStillCodecs by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build the offline FFmpeg decoder and license assets."
+    commandLine("bash", rootProject.file("../scripts/build-android-codecs.sh").absolutePath)
+}
+
+tasks.named("preBuild") { dependsOn(buildStillCodecs) }

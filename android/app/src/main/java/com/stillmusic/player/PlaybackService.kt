@@ -6,7 +6,9 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -21,6 +23,70 @@ import com.google.common.util.concurrent.ListenableFuture
 class PlaybackService : MediaLibraryService() {
     private lateinit var session: MediaLibrarySession
     private lateinit var player: ExoPlayer
+    private val effects = EffectsProcessor()
+    private data class QueueEdit(val items: List<MediaItem>, val shuffleOrder: List<Int>,
+        val expectedKeys: List<String>, val expectedOrder: List<Int>, val transaction: String?)
+    private var undoEdit: QueueEdit? = null
+    private val expireUndo = Runnable { discardUndo() }
+    private fun items() = (0 until player.mediaItemCount).map(player::getMediaItemAt)
+    private fun MediaItem.occurrence() = mediaMetadata.extras?.getString("queueKey") ?: "$mediaId@${System.identityHashCode(this)}"
+    private fun order(shuffle: Boolean): List<Int> = buildList {
+        val timeline = player.currentTimeline
+        var index = timeline.getFirstWindowIndex(shuffle)
+        while (index >= 0 && size < player.mediaItemCount) {
+            add(index)
+            index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffle)
+        }
+    }
+    private fun setOrder(order: List<Int>) {
+        player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), SystemClock.elapsedRealtime()))
+    }
+    private fun discardUndo() {
+        if (undoEdit == null) return
+        undoEdit = null
+        handler.removeCallbacks(expireUndo)
+        session.setSessionExtras(Bundle(session.sessionExtras).apply { remove("queueUndo") })
+    }
+    private fun editQueue(transaction: String? = null, edit: () -> Unit) {
+        val previous = undoEdit?.takeIf { transaction != null && it.transaction == transaction && matchesUndo(it) }
+        val before = items()
+        val beforeOrder = order(true)
+        edit()
+        val after = items()
+        val afterKeys = after.map { it.occurrence() }
+        if (before.map { it.occurrence() } == afterKeys) return
+        discardUndo()
+        undoEdit = QueueEdit(previous?.items ?: before, previous?.shuffleOrder ?: beforeOrder, afterKeys, order(player.shuffleModeEnabled), transaction)
+        session.setSessionExtras(Bundle(session.sessionExtras).apply { putBoolean("queueUndo", true) })
+        handler.postDelayed(expireUndo, 8_000)
+    }
+    private fun undoQueue() {
+        val saved = undoEdit ?: return
+        val valid = matchesUndo(saved)
+        discardUndo()
+        if (!valid) return
+        val current = player.currentMediaItem?.occurrence()
+        val previousKeys = saved.items.mapTo(hashSetOf()) { it.occurrence() }
+        // An added item that has already started stays in the queue.
+        for (index in saved.expectedKeys.indices.reversed()) {
+            val key = saved.expectedKeys[index]
+            if (key !in previousKeys && key != current) player.removeMediaItem(index)
+        }
+        val retained = items().mapTo(hashSetOf()) { it.occurrence() }
+        saved.items.forEachIndexed { index, item ->
+            if (item.occurrence() !in retained) player.addMediaItem(index, item)
+        }
+        if (player.mediaItemCount == saved.items.size) setOrder(saved.shuffleOrder)
+    }
+    private fun matchesUndo(saved: QueueEdit) =
+        items().map { it.occurrence() } == saved.expectedKeys && order(player.shuffleModeEnabled) == saved.expectedOrder
+    private val pendingAliases = mutableMapOf<String, String>()
+    private var repeatSong = false
+    private fun applyRepeat() {
+        player.repeatMode = if (repeatSong && !player.pauseAtEndOfMediaItems) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        session.setSessionExtras(Bundle(session.sessionExtras).apply { putBoolean("repeatSong", repeatSong) })
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var listenSession = ListenSession()
     private val storageExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -52,7 +118,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        val snapshot = PlaybackSnapshot(savedTracks, player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0), player.shuffleModeEnabled, savedOrder)
+        val snapshot = PlaybackSnapshot(savedTracks, player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0), player.shuffleModeEnabled, savedOrder, repeatSong)
         storageExecutor.execute { try { snapshots.write(snapshot) } catch (_: Exception) { /* Keep the previous atomic snapshot. */ } }
     }
     private val listenTick = object : Runnable {
@@ -67,13 +133,15 @@ class PlaybackService : MediaLibraryService() {
     private fun clearTimer() {
         handler.removeCallbacks(stopTimer)
         player.pauseAtEndOfMediaItems = false
+        applyRepeat()
         session.setSessionExtras(Bundle(session.sessionExtras).apply { remove("timerEnd"); remove("timerAtEnd") })
     }
     private val stopTimer = Runnable { player.pause(); clearTimer() }
     override fun onCreate() {
         super.onCreate()
-        player = ExoPlayer.Builder(this, codecRenderers(this))
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, androidx.media3.extractor.ExtractorsFactory { audioExtractors() })).build().apply {
+        effects.settings = AudioEffects.read(this)
+        player = ExoPlayer.Builder(this, codecRenderers(this, effects))
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(androidx.media3.datasource.DataSource.Factory { StillDataSource(this) }, androidx.media3.extractor.ExtractorsFactory { audioExtractors() })).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_LOCAL)
@@ -86,32 +154,53 @@ class PlaybackService : MediaLibraryService() {
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                 val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 if (controller.packageName == packageName) {
-                    commands.add(SessionCommand(TIMER, Bundle.EMPTY)).add(SessionCommand(MOVE, Bundle.EMPTY)).add(SessionCommand(ENQUEUE, Bundle.EMPTY))
+                    listOf(TIMER, MOVE, ENQUEUE, QUEUE_CLEAR, QUEUE_UNDO, EFFECTS, REPEAT, REMAP).forEach { commands.add(SessionCommand(it, Bundle.EMPTY)) }
                 }
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(commands.build()).build()
             }
             override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                if(command.customAction == ENQUEUE) {
-                    val uri = args.getString("uri") ?: return Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_BAD_VALUE))
-                    if(android.net.Uri.parse(uri).scheme != "content") return Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_BAD_VALUE))
-                    val order = mutableListOf<Int>()
-                    val timeline = player.currentTimeline
-                    var index = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
-                    while(index >= 0 && order.size < player.mediaItemCount) {
-                        order.add(index)
-                        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+                if (controller.packageName != packageName) return Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_PERMISSION_DENIED))
+                when (command.customAction) {
+                    EFFECTS -> {
+                        effects.settings = AudioEffects.from(args)
+                        effects.settings.save(this@PlaybackService)
+                        session.setSessionExtras(Bundle(session.sessionExtras).apply { putBundle("effects", effects.settings.bundle()) })
+                        return success()
                     }
-                    val newIndex = player.mediaItemCount
-                    val desired = queueWithAddition(order, player.currentMediaItemIndex, newIndex, args.getBoolean("next"))
-                    val item = androidx.media3.common.MediaItem.Builder().setMediaId(uri).setUri(uri).setMediaMetadata(
-                        androidx.media3.common.MediaMetadata.Builder().setTitle(args.getString("title")).setArtist(args.getString("artist")).setAlbumTitle(args.getString("album"))
-                            .setExtras(Bundle().apply { putString("queueKey", java.util.UUID.randomUUID().toString()) }).build()).build()
-                    if(newIndex == 0) player.playWhenReady = false
-                    player.addMediaItem(item)
-                    if(player.shuffleModeEnabled) player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(desired.toIntArray(), SystemClock.elapsedRealtime()))
-                    else if(args.getBoolean("next")) player.moveMediaItem(newIndex, desired.indexOf(newIndex))
-                    if(newIndex == 0) player.prepare()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    REPEAT -> { repeatSong = !repeatSong; applyRepeat(); savePlayback(false); return success() }
+                    QUEUE_CLEAR -> {
+                        editQueue {
+                            order(player.shuffleModeEnabled).dropWhile { it != player.currentMediaItemIndex }
+                                .drop(1).sortedDescending().forEach { player.removeMediaItem(it) }
+                        }
+                        return success()
+                    }
+                    QUEUE_UNDO -> { undoQueue(); return success() }
+                    REMAP -> {
+                        if (!restored) args.keySet().forEach { key -> args.getString(key)?.let { pendingAliases[key] = it } }
+                        val index = player.currentMediaItemIndex
+                        val position = player.currentPosition
+                        var repairedCurrent = false
+                        for (i in 0 until player.mediaItemCount) {
+                            val item = player.getMediaItemAt(i)
+                            val uri = args.getString(item.mediaId) ?: continue
+                            discardUndo()
+                            player.replaceMediaItem(i, item.buildUpon().setMediaId(uri).setUri(uri).build())
+                            if (i == index) repairedCurrent = true
+                        }
+                        if (repairedCurrent) player.seekTo(index, position)
+                        return success()
+                    }
+                    ENQUEUE -> {
+                        val entries = args.keySet().mapNotNull { it.toIntOrNull() }.sorted().mapNotNull { args.getBundle(it.toString()) }
+                        if (entries.isEmpty() || entries.any { android.net.Uri.parse(it.getString("uri").orEmpty()).scheme != "content" }) {
+                            return Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_BAD_VALUE))
+                        }
+                        editQueue(args.getString("transaction")) {
+                            for ((entry, next) in batchQueueCommands(entries, args.getBoolean("next"), player.mediaItemCount == 0)) enqueue(entry, next)
+                        }
+                        return success()
+                    }
                 }
                 if(command.customAction == MOVE) {
                     val fromKey = args.getString("from")
@@ -137,15 +226,21 @@ class PlaybackService : MediaLibraryService() {
                 clearTimer()
                 val atEnd = args.getBoolean("atEnd") && player.currentMediaItem != null
                 player.pauseAtEndOfMediaItems = atEnd
+                applyRepeat()
                 if (!atEnd && minutes > 0) handler.postDelayed(stopTimer, minutes * 60_000L)
                 session.setSessionExtras(Bundle(session.sessionExtras).apply { putBoolean("timerAtEnd", atEnd); putLong("timerEnd", if (!atEnd && minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0) })
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
         }).setSessionActivity(launch).build()
+        session.setSessionExtras(Bundle().apply { putBundle("effects", effects.settings.bundle()) })
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 val changed = events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)
-                if (changed) queueRevision++
+                if (changed) {
+                    queueRevision++
+                    val edit = undoEdit
+                    if (edit != null && !matchesUndo(edit)) discardUndo()
+                }
                 if (changed || events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) savePlayback(changed)
                 if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED) || events.contains(Player.EVENT_IS_PLAYING_CHANGED) || changed) PlaybackWidget.update(this@PlaybackService, player.mediaMetadata.title?.toString(), player.mediaMetadata.artist?.toString(), player.isPlaying)
             }
@@ -183,22 +278,47 @@ class PlaybackService : MediaLibraryService() {
         snapshots = PlaybackSnapshotStore(this)
         val revision = queueRevision
         storageExecutor.execute {
-            val saved = snapshots.read()
+            val saved = snapshots.read()?.let { snapshot ->
+                val moves = runCatching { LibraryStore(this).read().moved }.getOrDefault(emptyMap())
+                snapshot.copy(tracks = snapshot.tracks.map { it.copy(id = moves[it.id] ?: it.id) })
+            }
             handler.post {
                 if (destroyed) return@post
+                if (queueRevision == revision && player.mediaItemCount == 0 && saved != null) {
+                    repeatSong = saved.repeatSong
+                    applyRepeat()
+                }
                 if (queueRevision == revision && player.mediaItemCount == 0 && saved != null && saved.tracks.isNotEmpty()) {
-                    player.setMediaItems(saved.tracks.map { it.mediaItem() }, saved.index, saved.position)
+                    player.setMediaItems(saved.tracks.map { track ->
+                        track.copy(id = pendingAliases[track.id] ?: track.id).mediaItem()
+                    }, saved.index, saved.position)
                     player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(saved.order.toIntArray(), SystemClock.elapsedRealtime()))
                     player.shuffleModeEnabled = saved.shuffle
                     player.playWhenReady = false
                     player.prepare()
                 }
+                pendingAliases.clear()
                 restored = true
                 restoreFuture.set(MediaSession.MediaItemsWithStartPosition((0 until player.mediaItemCount).map { player.getMediaItemAt(it) }, player.currentMediaItemIndex.coerceAtLeast(0), player.currentPosition.coerceAtLeast(0)))
                 savePlayback(true)
             }
         }
     }
+    private fun success() = Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+
+    private fun enqueue(args: Bundle, next: Boolean) {
+        val uri = checkNotNull(args.getString("uri"))
+        val newIndex = player.mediaItemCount
+        val desired = queueWithAddition(order(player.shuffleModeEnabled), player.currentMediaItemIndex, newIndex, next)
+        val item = SavedTrack(uri, args.getString("title").orEmpty(), args.getString("artist").orEmpty(),
+            args.getString("album").orEmpty(), java.util.UUID.randomUUID().toString()).mediaItem()
+        if (newIndex == 0) player.playWhenReady = false
+        player.addMediaItem(item)
+        if (player.shuffleModeEnabled) setOrder(desired)
+        else if (next) player.moveMediaItem(newIndex, desired.indexOf(newIndex))
+        if (newIndex == 0) player.prepare()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         if (controllerInfo.packageName == packageName || controllerInfo.isTrusted ||
             (controllerInfo.packageName == "com.google.android.projection.gearhead" && packageManager.getPackagesForUid(controllerInfo.uid)?.contains(controllerInfo.packageName) == true)) session else null
@@ -211,5 +331,14 @@ class PlaybackService : MediaLibraryService() {
         session.release(); player.release()
         super.onDestroy()
     }
-    companion object { const val TIMER = "still.sleepTimer"; const val MOVE = "still.moveQueue"; const val ENQUEUE = "still.enqueue" }
+    companion object {
+        const val TIMER = "still.sleepTimer"
+        const val MOVE = "still.moveQueue"
+        const val ENQUEUE = "still.enqueue"
+        const val QUEUE_CLEAR = "still.clearUpcoming"
+        const val QUEUE_UNDO = "still.undoQueue"
+        const val EFFECTS = "still.audioEffects"
+        const val REPEAT = "still.repeatSong"
+        const val REMAP = "still.repairQueue"
+    }
 }

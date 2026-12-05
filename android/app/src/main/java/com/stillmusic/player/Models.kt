@@ -8,7 +8,8 @@ data class Song(
     val albumArtist: String, val duration: Long, val format: String,
     val sampleRate: Int = 0, val bits: Int = 0, val root: String = "",
     val size: Long = 0, val modified: Long = 0, val lyricUri: String? = null,
-    val folder: String = "", val genre: String = ""
+    val folder: String = "", val genre: String = "", val composer: String = "", val bitrate: Int = 0,
+    val addedAt: Long = 0, val importOrder: Long = 0, val metadataVersion: Int = 0
 ) {
     val albumKey: String get() = "$album\u001f${albumArtist.ifBlank { artist }}"
     val quality: String get() = buildList {
@@ -17,8 +18,9 @@ data class Song(
         if (sampleRate > 0) add("${sampleRate / 1000.0} kHz")
     }.joinToString(" · ")
 }
-data class Playlist(val id: String, val name: String, val songs: List<String>)
-data class Library(val songs: List<Song> = emptyList(), val favorites: Set<String> = emptySet(), val playlists: List<Playlist> = emptyList())
+data class Playlist(val id: String, val name: String, val songs: List<String>, val rules: SmartRules? = null)
+data class Library(val songs: List<Song> = emptyList(), val favorites: Set<String> = emptySet(), val playlists: List<Playlist> = emptyList(),
+    val moved: Map<String, String> = emptyMap())
 data class LyricLine(val timeMs: Long, val text: String)
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean)
 enum class PlayMode { Normal, Shuffle;

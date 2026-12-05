@@ -13,7 +13,7 @@ A local music player for your own files, with synced lyrics, playlists, queue ed
 | macOS | [![Apple silicon DMG](https://img.shields.io/badge/DMG-Apple_silicon-4775B5?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-arm64.dmg) [![Intel Mac DMG](https://img.shields.io/badge/DMG-Intel_Mac-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-x86_64.dmg) | macOS 14 or later |
 | Windows | [![Windows x64 ZIP](https://img.shields.io/badge/ZIP-Windows_x64-1769AA?style=for-the-badge&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-windows-x64.zip) | Windows 10 or 11, x64. [Install libmpv for playback](desktop/README.md#install). |
 | Linux | [![Linux x64 DEB](https://img.shields.io/badge/DEB-AMD64-D24726?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-linux-amd64.deb) [![Linux ARM64 DEB](https://img.shields.io/badge/DEB-ARM64-D24726?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.3.0/Still-Music-0.3.0-linux-arm64.deb) | Ubuntu 24.04 or compatible. Portable archives are listed in the release. |
-| Android | [![Android preview APK](https://img.shields.io/badge/APK-Android_preview-278652?style=for-the-badge&logo=android&logoColor=white)](https://github.com/bhone101/still-music/releases/download/v0.2.0/Still-Music-0.8.0-preview.apk) | Android 9 or later. Development-signed preview. |
+| Android | [![Android preview APK](https://img.shields.io/badge/APK-Android_0.9.1-278652?style=for-the-badge&logo=android&logoColor=white)](https://github.com/bhone101/still-music/releases/download/android-v0.9.1/Still-Music-0.9.1-preview.apk) | Android 9 or later. Development-signed preview. |
 
 **macOS:** Open the DMG and drag **Still Music** into **Applications**. The preview is ad-hoc signed and has no Apple notarization. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
@@ -50,7 +50,7 @@ The app is locally ad-hoc signed. You may move it into Applications. Public bina
 
 ### Android
 
-The Android app is a separate Kotlin/Jetpack Compose project under [`android/`](android/), currently version 0.8.0 (version code 15). See [Android build and validation notes](android/README.md). Build artifacts, SDKs, and Gradle caches are local and are not tracked.
+The Android app is a separate Kotlin/Jetpack Compose project under [`android/`](android/). Android 0.9.1 (version code 17) is available as a development-signed [GitHub prerelease](https://github.com/bhone101/still-music/releases/tag/android-v0.9.1), with its SHA-256 checksum alongside the APK. See the [Android build and validation notes](android/README.md).
 
 ## Check a change
 

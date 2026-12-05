@@ -1,19 +1,35 @@
-# Still Android interface
+# Still Music on Android
 
-The interface adapts the supplied “Still for Android — Spotify layout” reference in both light and dark appearances. Home, Search and Library are the primary destinations. Each retains its browsing state when opening the player, queue or settings. Back exits selection, then a collection, then a category, and finally returns to Home.
+Still opens to the local song list. An underlined library index exposes Songs,
+Albums, Artists, Playlists and Browse. A dedicated search action opens the
+field and matches titles, artists, albums, composers, genres and folders.
+Browse contains recent listening, folders, genres, composers and Library
+Health. Playlists contains discovery collections and saved playlists. The
+library menu contains folder import, scan, and settings.
 
-## Browsing
+The palette uses opaque ink or paper backgrounds, stepped neutral surfaces,
+and Still blue for focus and selection. Song rows mark the current track
+with a blue bar. Cover tiles keep artwork square with text underneath. The
+existing Still ring marks missing artwork. The app uses the Android system
+font and users' local album covers.
 
-Home has a time-aware greeting, scan/settings actions, two-column shortcuts, a Recently played artwork shelf and an Albums shelf. Content comes from the user's library. Recently played uses the existing qualified listening history; an empty history shows an explanation instead of sample music.
+The bottom mini-player uses separate touch targets for opening Now Playing,
+toggling Favorites and playing or pausing. In Now Playing, track links sit
+above a framed Artwork/Lyrics panel in portrait. A wide landscape layout
+puts the panel beside the player controls. The queue is one tap away. Controls
+have spoken labels and use the saved app text-size preference with Android
+font scaling. The queue keeps drag reordering and spoken move actions.
 
-Search has a dedicated field and Browse all cards for Songs, Albums, Artists, Genres and Folders. Composer browsing is omitted because the current Android catalog does not store composers. Library combines Favorites, On Repeat, saved playlists and albums, with Playlists/Albums/Artists filters and a create-playlist action. Add music and Scan library remain available.
+Oto Music informed the use of familiar Material library browsing and an
+artwork-focused player. Still uses its own Compose layout, palette, icons,
+copy and controls. Its existing logo and locally imported artwork are the
+visual assets used by these screens.
 
-## Appearance and playback
+[Oto Music on Google Play](https://play.google.com/store/apps/details?id=com.piyush.music)
 
-Black and white backgrounds, compact rounded surfaces, bold headings and blue accents follow the reference. Text truncates or wraps; interactive controls retain 48 dp targets. The mini-player includes artwork, song/artist, favorite, play/pause and progress. The full player keeps large artwork, quality information, seek/time, shuffle/previous/play/next/timer, and separate lyrics and queue controls. Portrait scrolls and landscape retains side-by-side panels. The queue uses artwork rows with Now playing/Up next labels and retains removal, drag reordering and accessible move actions.
+## Device checks
 
-The existing selection, playlist, tag editing, file deletion confirmations, lyrics and sleep timer workflows remain in place. No decoder, scanning, storage or playback-service logic changes are required by this layout.
-
-## Validation
-
-Run `bash scripts/build-android.sh` for debug/optimized APKs, JVM regression tests and lint. Device checks should cover both themes, large text, rotation, Back navigation, long titles, empty libraries, playback controls and queue reordering. Automated checks do not replace rendered-device or listening tests.
+Install the preview over the previous version. Check empty and populated
+libraries, all five tabs, selection, sorting, search, navigation from a
+playing artist or album, artwork and lyrics, queue reordering, both
+appearances, large text, TalkBack, and phone and tablet rotation.

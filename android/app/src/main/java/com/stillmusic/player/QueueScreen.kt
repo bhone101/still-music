@@ -15,20 +15,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 
 @Composable internal fun QueueScreen(state: PlaybackState, player: PlaybackModel, songs: List<Song>, close: () -> Unit) {
     val songsById = remember(songs) { songs.associateBy { it.id } }
     val list = rememberLazyListState()
+    val currentSlot = remember(state.queue, state.currentIndex) { state.queue.indexOfFirst { it.index == state.currentIndex } }
     var dragging by remember { mutableStateOf<String?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var startY by remember { mutableFloatStateOf(0f) }
@@ -50,22 +50,38 @@ import kotlinx.coroutines.delay
     }
     Column(Modifier.fillMaxSize()) {
         Header("Queue", close)
-        Text("${state.queue.size} songs · Hold a handle to reorder", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-        if(state.queue.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("The queue is empty") }
-        LazyColumn(state = list) { itemsIndexed(state.queue, key = { _, item -> item.key }) { rowIndex, item ->
+        Row(Modifier.fillMaxWidth().padding(start = ScreenGutter, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state.queue.size == 1) "1 entry" else "${state.queue.size} entries",
+                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.queueUndo) TextButton(onClick = player::undoQueue) { Text("Undo") }
+            TextButton(onClick = player::clearUpcoming, enabled = currentSlot in 0 until state.queue.lastIndex) { Text("Clear upcoming") }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (state.queue.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("The queue is empty") }
+        else Text("Hold a handle to reorder", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = ScreenGutter, vertical = 8.dp))
+        LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            itemsIndexed(state.queue, key = { _, item -> item.key }) { rowIndex, item ->
             val active = dragging == item.key
-            val row = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
+            val row = if (active) list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key } else null
+            val current = rowIndex == currentSlot
             Row(Modifier.fillMaxWidth().zIndex(if(active) 1f else 0f)
                 .graphicsLayer { translationY = if(active && row != null) startY + dragY - row.offset - row.size / 2f else 0f }
-                .background(if(active || (dragging != null && target == rowIndex)) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.background)
-                .clickable { player.jump(item.index) }.padding(start = 20.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Art(songsById[item.id], Modifier.size(48.dp))
+                .clip(CoverShape).background(when {
+                    active || (dragging != null && target == rowIndex) -> MaterialTheme.colorScheme.primaryContainer
+                    current -> MaterialTheme.colorScheme.surfaceContainer
+                    else -> MaterialTheme.colorScheme.background
+                })
+                .clickable { player.jump(item.index) }.heightIn(min = 64.dp)
+                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Art(songsById[item.id], Modifier.size(42.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    if(item.index == state.currentIndex) Text("Now playing", style = MaterialTheme.typography.labelSmall, color = StillBlue)
-                    else if(rowIndex == state.queue.indexOfFirst { it.index == state.currentIndex } + 1) Text("Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(item.title, color = if(item.index == state.currentIndex) StillBlue else MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(item.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (current) Text("Now playing", style = MaterialTheme.typography.labelSmall, color = StillBlue)
+                    else if (currentSlot >= 0 && rowIndex == currentSlot + 1) Text("Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(item.title, color = if (current) StillBlue else MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Box(Modifier.size(48.dp).semantics {
                     customActions = listOf(CustomAccessibilityAction("Move up") { if(rowIndex > 0) player.move(item.index, state.queue[rowIndex-1].index); true },
@@ -82,7 +98,7 @@ import kotlinx.coroutines.delay
                             if(from != null && to != null) player.move(from, to)
                             dragging = null
                         })
-                }, contentAlignment = Alignment.Center) { Glyph("queue", "Drag ${item.title} to reorder") }
+                }, contentAlignment = Alignment.Center) { Glyph("grip", "Drag ${item.title} to reorder", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 IconButton(onClick = { player.remove(item.index) }) { Icon(Icons.Default.Close, "Remove ${item.title} from queue") }
             }
         } }

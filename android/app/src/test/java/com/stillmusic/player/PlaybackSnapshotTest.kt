@@ -12,7 +12,7 @@ class PlaybackSnapshotTest {
     @Test fun duplicateSongsShuffleOrderAndPositionSurviveRestart() {
         val context = RuntimeEnvironment.getApplication()
         val a = SavedTrack("content://music/a", "A", "Artist", "Album", "first")
-        val snapshot = PlaybackSnapshot(listOf(a, a.copy(key = "second"), a.copy(id = "content://music/b", key = "third")), 1, 15243, true, listOf(2, 0, 1))
+        val snapshot = PlaybackSnapshot(listOf(a, a.copy(key = "second"), a.copy(id = "content://music/b", key = "third")), 1, 15243, true, listOf(2, 0, 1), repeatSong = true)
         PlaybackSnapshotStore(context).write(snapshot)
         assertEquals(snapshot, PlaybackSnapshotStore(context).read())
         assertEquals("second", PlaybackSnapshotStore(context).read()!!.tracks[1].mediaItem().mediaMetadata.extras!!.getString("queueKey"))

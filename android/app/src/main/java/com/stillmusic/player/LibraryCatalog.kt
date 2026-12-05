@@ -63,17 +63,18 @@ internal open class LibraryCatalog(private val context: Context, private val exe
             id.startsWith("album:") -> "albums"
             id.startsWith("artist:") -> "artists"
             id.startsWith("folder:") -> "folders"
+            id.startsWith("composer:") -> "composers"
             id.startsWith("playlist:") -> "playlists"
             else -> return null
         }
-        return children(library, category).firstOrNull { it.mediaId == id }
+        return children(library, category).firstOrNull { it.mediaId == id || (category == "artists" && it.mediaId.equals(id, true)) }
     }
     override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> = background {
         val data = library()
         val byId = data.songs.associateBy { it.id }
         mediaItems.flatMap { requested ->
             val query = requested.requestMetadata.searchQuery
-            val songs = if (!query.isNullOrBlank()) search(data, query) else listOfNotNull(byId[requested.mediaId])
+            val songs = if (!query.isNullOrBlank()) search(data, query) else listOfNotNull(byId[data.moved[requested.mediaId] ?: requested.mediaId])
             songs.map { song -> song.asMediaItem().let { resolved ->
                 resolved.buildUpon().setMediaMetadata(resolved.mediaMetadata.buildUpon().setExtras(
                     requested.mediaMetadata.extras ?: resolved.mediaMetadata.extras).build()).build()
@@ -93,18 +94,41 @@ internal open class LibraryCatalog(private val context: Context, private val exe
     override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = background {
         LibraryResult.ofItemList(pageItems(search(library(), query).map { it.asMediaItem() }, page, pageSize), params)
     }
-    private fun search(library: Library, query: String) = library.songs.filter { "${it.title} ${it.artist} ${it.album}".contains(query, true) }
+    private fun search(library: Library, query: String) = library.songs.filter { "${it.title} ${it.artist} ${it.album} ${it.composer} ${it.genre} ${it.albumArtist}".contains(query, true) }
     internal fun children(library: Library, id: String): List<MediaItem> = when {
-        id == "root" -> listOf(folder("songs", "Songs"), folder("albums", "Albums"), folder("artists", "Artists"), folder("favorites", "Favorites"), folder("on-repeat", "On Repeat"), folder("playlists", "Playlists"), folder("folders", "Folders"))
+        id == "root" -> listOf(folder("songs", "Songs"), folder("albums", "Albums"), folder("artists", "Artists"), folder("favorites", "Favorites"), folder("on-repeat", "On Repeat"), folder("playlists", "Playlists"), folder("folders", "Folders"), folder("composers", "Composers")) + DiscoveryCollection.entries.map { folder(it.id, it.title) }
         id == "songs" -> library.songs.map { it.asMediaItem() }
         id == "favorites" -> library.songs.filter { it.id in library.favorites }.map { it.asMediaItem() }
         id == "on-repeat" -> rankedRepeats(ListeningHistory.get(context).plays.value, library.songs.map { it.id }.toSet(), System.currentTimeMillis()).mapNotNull { key -> library.songs.firstOrNull { it.id == key }?.asMediaItem() }
         id == "albums" -> library.songs.distinctBy { it.albumKey }.map { folder("album:${it.albumKey}", it.album) }
-        id == "artists" -> library.songs.map { it.artist }.distinct().map { folder("artist:$it", it) }
+        id == "artists" -> library.songs.flatMap { it.artistCredits }.distinctBy { it.id }.map { folder("artist:${it.id}", it.name) }
+        id == "composers" -> library.songs.map { it.composerLabel }.distinct().map { folder("composer:$it", it) }
         id == "folders" -> library.songs.distinctBy { it.folderKey }.map { folder("folder:${it.folderKey}", it.folderLabel) }
         id == "playlists" -> library.playlists.map { folder("playlist:${it.id}", it.name) }
-        id.startsWith("playlist:") -> library.playlists.firstOrNull { it.id == id.removePrefix("playlist:") }?.songs.orEmpty().mapNotNull { key -> library.songs.firstOrNull { it.id == key }?.asMediaItem() }
-        else -> library.songs.filter { when { id.startsWith("album:") -> it.albumKey == id.removePrefix("album:"); id.startsWith("artist:") -> it.artist == id.removePrefix("artist:"); id.startsWith("folder:") -> it.folderKey == id.removePrefix("folder:"); else -> false } }.map { it.asMediaItem() }
+        DiscoveryCollection.entries.any { it.id == id } ->
+            DiscoveryCollection.entries.first { it.id == id }
+                .songs(library, ListeningHistory.get(context).lastPlayed.value, System.currentTimeMillis()).map { it.asMediaItem() }
+        id.startsWith("playlist:") -> {
+            val playlist = library.playlists.firstOrNull { it.id == id.removePrefix("playlist:") }
+            val rules = playlist?.rules
+            val songs = if (rules != null) {
+                val history = ListeningHistory.get(context).lastPlayed.value
+                library.songs.filter { rules.matches(it, library.favorites, history) }
+            } else {
+                val byId = library.songs.associateBy { it.id }
+                playlist?.songs.orEmpty().mapNotNull(byId::get)
+            }
+            songs.map { it.asMediaItem() }
+        }
+        else -> library.songs.filter { song ->
+            when {
+                id.startsWith("album:") -> song.albumKey == id.removePrefix("album:")
+                id.startsWith("artist:") -> song.artistCredits.any { it.id.equals(id.removePrefix("artist:"), true) }
+                id.startsWith("folder:") -> song.folderKey == id.removePrefix("folder:")
+                id.startsWith("composer:") -> song.composerLabel == id.removePrefix("composer:")
+                else -> false
+            }
+        }.map { it.asMediaItem() }
     }
     private fun folder(id: String, title: String) = MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false).setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build()
 }

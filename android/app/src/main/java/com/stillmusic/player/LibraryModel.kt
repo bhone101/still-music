@@ -10,17 +10,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-data class LibraryState(val library: Library = Library(), val loading: Boolean = true, val scanning: Boolean = false, val deleting: Boolean = false, val message: String? = null, val dark: Boolean = true, val online: Boolean = false, val sort: SongSort = SongSort.Title, val descending: Boolean = false, val editing: TagEditProgress? = null, val tagRecoveryCount: Int = 0)
+data class LibraryState(val library: Library = Library(), val loading: Boolean = true, val scanning: Boolean = false, val deleting: Boolean = false, val message: String? = null, val dark: Boolean = true, val online: Boolean = false, val sort: SongSort = SongSort.Title, val descending: Boolean = false, val editing: TagEditProgress? = null, val tagRecoveryCount: Int = 0,
+    val textScale: Float = 1f, val health: HealthState = HealthState())
 class LibraryModel(app: Application) : AndroidViewModel(app) {
     private val store = LibraryStore(app)
     private val preferences = app.getSharedPreferences("still-v2", 0)
     private val saves = Mutex()
-    private val mutable = MutableStateFlow(LibraryState(dark = preferences.getBoolean("dark", true), online = preferences.getBoolean("online", false), sort = SongSort.entries.firstOrNull { it.name == preferences.getString("sort", "Title") } ?: SongSort.Title, descending = preferences.getBoolean("descending", false)))
+    private val mutable = MutableStateFlow(LibraryState(dark = preferences.getBoolean("dark", true), online = preferences.getBoolean("online", false), sort = SongSort.entries.firstOrNull { it.name == preferences.getString("sort", "Title") } ?: SongSort.Title, descending = preferences.getBoolean("descending", false),
+        textScale = preferences.getFloat("textScale", 1f)))
     val state = mutable.asStateFlow()
     private var readable = false
     private var lastSaved: Library? = null
@@ -49,13 +55,30 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             scan()
         } catch (_: SecurityException) { mutable.value = mutable.value.copy(message = "Permission was not granted. Please choose the music folder again.") }
     }
-    fun scan() {
-        if (!readable || mutable.value.loading || mutable.value.scanning || mutable.value.deleting || mutable.value.editing?.running == true) return
-        val roots = preferences.getStringSet("folders", emptySet()).orEmpty().toList()
-        if (roots.isEmpty()) { mutable.value = mutable.value.copy(message = "Use Add music to choose a folder first."); return }
-        mutable.value = mutable.value.copy(scanning = true)
+    private var lastScan = 0L
+    private var healthJob: Job? = null
+    fun textScale(value: Float) {
+        val scale = value.coerceIn(.85f, 1.30f)
+        if (scale == state.value.textScale) return
+        preferences.edit().putFloat("textScale", scale).apply()
+        mutable.value = state.value.copy(textScale = scale)
+    }
+    fun scanIfDue() {
+        if (android.os.SystemClock.elapsedRealtime() - lastScan >= 300_000 || lastScan == 0L) scan(automatic = true)
+    }
+    fun scan() = scan(automatic = false)
+    private fun scan(automatic: Boolean) {
+        if (!readable || state.value.loading || state.value.scanning || state.value.deleting || state.value.editing?.running == true) return
+        val roots = preferences.getStringSet("folders", emptySet()).orEmpty().toList().sorted()
+        if (roots.isEmpty()) {
+            if (!automatic) report("Use Add music to choose a folder first.")
+            return
+        }
+        lastScan = android.os.SystemClock.elapsedRealtime()
+        mutable.value = state.value.copy(scanning = true)
         viewModelScope.launch {
-            var songs = mutable.value.library.songs
+            val previous = state.value.library.songs
+            var songs = previous
             var failures = 0
             try {
                 for (root in roots) {
@@ -64,25 +87,80 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                         songs = (songs.filter { it.root != root } + found).distinctBy { it.id }
                     } catch (e: Exception) { if (e is CancellationException) throw e; failures++ }
                 }
-                update { it.copy(songs = songs.sortedBy { s -> s.title.lowercase() }) }
-                if (failures > 0) mutable.value = mutable.value.copy(message = "$failures folder(s) could not be scanned. Their saved songs were kept; reconnect storage or choose the folder again.")
-            } finally { mutable.value = mutable.value.copy(scanning = false) }
+                val moves = movedSongs(previous, songs)
+                val old = previous.associateBy { moves[it.id] ?: it.id }
+                val importTime = System.currentTimeMillis()
+                var sequence = previous.maxOfOrNull { it.importOrder } ?: 0L
+                songs = songs.map { song ->
+                    val saved = old[song.id]
+                    if (saved == null) song.copy(addedAt = importTime, importOrder = ++sequence)
+                    else song.copy(addedAt = saved.addedAt, importOrder = saved.importOrder,
+                        duration = song.duration.takeIf { it > 0 } ?: saved.duration)
+                }.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
+                update { library ->
+                    val ids = songs.mapTo(hashSetOf()) { it.id }
+                    val aliases = (library.moved.mapValues { moves[it.value] ?: it.value } + moves)
+                        .filter { (oldId, newId) -> oldId !in ids && newId in ids }
+                    library.copy(songs = songs, moved = aliases,
+                        favorites = library.favorites.mapTo(linkedSetOf()) { moves[it] ?: it },
+                        playlists = library.playlists.map { list -> list.copy(songs = list.songs.map { moves[it] ?: it }.distinct()) })
+                }
+                if (moves.isNotEmpty()) ListeningHistory.get(getApplication()).repair(moves)
+                if (failures > 0 && !automatic) report("$failures folder(s) could not be scanned. Their saved songs were kept; check storage or folder access.")
+            } finally { mutable.value = state.value.copy(scanning = false) }
+        }
+    }
+    fun cancelHealth() { healthJob?.cancel() }
+    fun scanHealth(full: Boolean) {
+        if (healthJob?.isActive == true || !readable) return
+        val songs = state.value.library.songs
+        mutable.value = state.value.copy(health = HealthState(running = true, total = songs.size))
+        healthJob = viewModelScope.launch {
+            try {
+                val health = LibraryHealth(getApplication())
+                flow {
+                    val issues = mutableListOf<HealthIssue>()
+                    health.scan(songs, full) { count, issue ->
+                        if (issue != null) issues += issue
+                        if (issue != null || count % 8 == 0 || count == songs.size) {
+                            emit(HealthState(running = true, checked = count, total = songs.size, issues = issues.toList()))
+                        }
+                    }
+                }.flowOn(Dispatchers.IO).conflate().collect { mutable.value = state.value.copy(health = it) }
+                mutable.value = state.value.copy(health = state.value.health.copy(complete = true))
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { mutable.value = state.value.copy(health = state.value.health.copy(error = e.localizedMessage ?: "Could not check the library")) }
+            finally { mutable.value = state.value.copy(health = state.value.health.copy(running = false)) }
         }
     }
     fun recordDuration(id: String, duration: Long) {
         if(duration > 0 && mutable.value.library.songs.any { it.id == id && it.duration <= 0 }) update { it.copy(songs = it.songs.map { song -> if(song.id == id && song.duration <= 0) song.copy(duration = duration) else song }) }
     }
     fun favorite(id: String) = update { it.copy(favorites = if (id in it.favorites) it.favorites - id else it.favorites + id) }
-    fun createPlaylist(name: String, songIds: List<String> = emptyList()) {
+    fun savePlaylist(name: String, songIds: List<String> = emptyList(), rules: SmartRules? = null, id: String? = null): Boolean {
         val clean = name.trim().take(100)
-        if (clean.isEmpty()) return
-        if (mutable.value.library.playlists.any { it.name.equals(clean, true) }) { mutable.value = mutable.value.copy(message = "A playlist with that name already exists."); return }
-        update { it.copy(playlists = it.playlists + Playlist(UUID.randomUUID().toString(), clean, songIds.distinct())) }
+        if (clean.isEmpty() || !readable) return false
+        if (state.value.library.playlists.any { it.id != id && it.name.equals(clean, true) }) {
+            report("A playlist with that name already exists.")
+            return false
+        }
+        update { library ->
+            val playlists = if (id == null) library.playlists + Playlist(UUID.randomUUID().toString(), clean, songIds.distinct(), rules)
+            else library.playlists.map { if (it.id == id) it.copy(name = clean, rules = rules) else it }
+            library.copy(playlists = playlists)
+        }
+        return true
+    }
+    fun movePlaylistSong(playlistId: String, songId: String, offset: Int) = update { library ->
+        library.copy(playlists = library.playlists.map { list ->
+            if (list.id != playlistId || list.rules != null) list
+            else list.copy(songs = list.songs.indexOf(songId).let { movedQueue(list.songs, it, it + offset) })
+        })
     }
     fun addToPlaylist(playlistId: String, songId: String) = addToPlaylist(playlistId, listOf(songId))
-    fun addToPlaylist(playlistId: String, songIds: List<String>) = update { library -> library.copy(playlists = library.playlists.map { if (it.id == playlistId) it.copy(songs = (it.songs + songIds).distinct()) else it }) }
+    fun addToPlaylist(playlistId: String, songIds: List<String>) = update { library -> library.copy(playlists = library.playlists.map { if (it.id == playlistId && it.rules == null) it.copy(songs = (it.songs + songIds).distinct()) else it }) }
     fun removeFromPlaylist(playlistId: String, songId: String) = removeFromPlaylist(playlistId, listOf(songId))
-    fun removeFromPlaylist(playlistId: String, songIds: List<String>) = update { library -> library.copy(playlists = library.playlists.map { if (it.id == playlistId) it.copy(songs = it.songs - songIds.toSet()) else it }) }
+    fun removeFromPlaylist(playlistId: String, songIds: List<String>) = update { library -> library.copy(playlists = library.playlists.map { if (it.id == playlistId && it.rules == null) it.copy(songs = it.songs - songIds.toSet()) else it }) }
     fun deletePlaylist(id: String) = update { it.copy(playlists = it.playlists.filterNot { list -> list.id == id }) }
     fun report(message: String) { mutable.value = mutable.value.copy(message = message) }
     fun recoverTagEdits() {

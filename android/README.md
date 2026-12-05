@@ -1,10 +1,32 @@
-# Still Music for Android — 0.8.0 preview
+# Still Music for Android — 0.9.1 preview
 
 A fresh Kotlin / Jetpack Compose implementation based on the approved Still design.
 This is a local development preview, not a Google Play release. Android 9 or later
 is supported; the current cached toolchain targets Android 15 (API 35).
 
+## Download
+
+Get the APK and SHA-256 checksum from the [Android 0.9.1 GitHub prerelease](https://github.com/bhone101/still-music/releases/tag/android-v0.9.1).
+
 ## Build
+
+On a fresh checkout, install JDK 17, Android SDK Platform 35, Build Tools
+35.0.0, NDK r27d (27.3.13750724), and Make. Set `JAVA_HOME`,
+`ANDROID_HOME` and `STILL_ANDROID_NDK` to those installations. From the
+repository root, run:
+
+```sh
+cd android
+./gradlew :app:assembleDebug :app:assemblePreview :app:testDebugUnitTest :app:lintDebug :app:lintPreview
+```
+
+Gradle fetches dependencies on the first build. The APKs are under
+`android/app/build/outputs/apk/`. A new installation normally has its own
+debug signing key. Use the GitHub preview to update an existing copy of the
+published preview.
+
+If the toolchain is already cached in the project's `.android-tools/`
+directory, use the offline workflow below.
 
 From the repository root:
 
@@ -12,19 +34,54 @@ From the repository root:
 bash scripts/build-android.sh
 ```
 
-This uses the preserved JDK 17, SDK 35, Gradle 8.11.1 and dependency caches under
-`.android-tools/`, in offline mode. It builds debug and optimized preview APKs,
-runs JVM checks, and runs Android lint for both variants.
+The build uses JDK 17, SDK 35, Gradle 8.11.1 and cached dependencies under
+`.android-tools/`. Install Android NDK r27d under `.android-tools/android-ndk-r27d/`
+or point `STILL_ANDROID_NDK` to your NDK. The script builds the offline FFmpeg
+libraries from the repository archive, assembles both APK variants, and runs JVM
+tests and lint in offline mode.
 
-Install `build/android/Still-Music-0.8.0-preview.apk` from the project root.
+Install `build/android/Still-Music-0.9.1-preview.apk` from the project root.
 The preview has code/resource shrinking enabled and is not debuggable. It uses
 the local development signing key; it is not production signed. Keep that key
 private and unchanged for compatible development updates.
 
-The package ID remains `com.stillmusic.player`, version code 15. This rebuild
-uses separate `still-v2` preferences and `library-v2.json` app storage. It does
-not migrate or erase the archived version's library/settings. Add your music
-folder again after installing. Audio files are deleted only through the explicit Delete song confirmation and Android write permission.
+The app uses package ID `com.stillmusic.player`, version code 17, and the same
+development signing key and storage as the published Android 0.8 preview. Update in place
+to retain imported folders, playlists, favorites, playback, and settings. The
+older archived implementation used its own library and settings storage.
+
+## Library and player redesign (0.9.1)
+
+Still opens directly to Songs. The library index gives Albums, Artists, Playlists
+and Browse their own tabs. Search opens from the toolbar. The mini-player, Now
+Playing, queue and settings use the same ink-and-paper surfaces, Still blue and
+existing ring artwork mark. See [Android interface](DESIGN.md).
+
+## macOS 0.3.0 parity (0.9.0)
+
+- Settings → Playback adds the 10-band equalizer, six presets, automatic or
+  manual preamp, and mono audio. Now Playing adds Repeat Song. Queue offers Clear
+  upcoming and Undo for recent queue additions and clears.
+- Library → Playlists adds Forgotten Favorites, Never Played, Recently Added,
+  and editable smart playlists. Qualified listens now retain a last-played
+  timestamp beyond the 30-day On Repeat window. Previously discarded history
+  cannot be recovered. For tracks imported before 0.9, original import dates were
+  unavailable, so the app uses the legacy library's stored order for those tracks.
+- Library Health checks audio to the end without sending it to an output or
+  changing the audio files. The scan can be canceled and uses verified results
+  for unchanged files when the folder provider supplies size and modification time.
+- Library adds composer browsing, separate entries for collaborating artists,
+  Date Added and Quality sorting, and playlist rename and song reordering.
+  Now Playing links to the album and individual artists. Text size combines
+  Still's preference with system font scaling.
+- Imported folders rescan while the app is open. An unambiguous file move repairs
+  references in the library, playlists, favorites, queue and listening history.
+  Failed folder scans retain the existing items.
+- Offline APE, WavPack and CAF playback uses FFmpeg and a bounded PCM stream.
+  The decoder accepts supported audio layouts and codecs within the containers.
+  Library Health uses the same decoder libraries for the other local formats.
+  See [validation](VALIDATION.md#09-playback-and-library-parity) for audio output
+  behavior and device checks.
 
 ## Design and behavior
 
@@ -100,7 +157,7 @@ JUnit and Robolectric are test-only dependencies.
 
 ## Playback scope
 
-Media3/platform codecs handle MP3, AAC/M4A, FLAC, PCM WAV, Vorbis and Opus. The retained
+Media3/platform codecs handle MP3, AAC/M4A, FLAC, PCM WAV, Vorbis and Opus. FFmpeg handles the supported APE, WavPack and CAF files. The retained
 Java decoder supports 16/24-bit mono/stereo ALAC, and the custom extractor supports
 integer PCM AIFF/AIFC. Unsupported files report playback errors. DRM, arbitrary
 multichannel ALAC and compressed AIFF are not promised playable.
@@ -179,8 +236,7 @@ Phone validation is still needed for long-press selection, large text, backgroun
   behavior, sleep timer, local history and existing saved data are retained.
 
 See [VALIDATION.md](VALIDATION.md) for test scope, connected-device checks and
-performance measurements. DSP/ReplayGain, exclusive output and DAC rate switching
-are not added; source quality labels describe the file, not measured output fidelity.
+performance measurements. ReplayGain, exclusive output, and DAC rate switching remain outside the preview; source quality labels describe the file, not measured output fidelity.
 
 ## Interface redesign (0.8)
 

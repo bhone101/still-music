@@ -7,7 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -22,80 +24,173 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable fun PlayerScreen(song: Song?, state: PlaybackState, player: PlaybackModel, online: Boolean, favorite: Boolean, toggleFavorite: () -> Unit, close: () -> Unit, queue: () -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun PlayerScreen(song: Song?, state: PlaybackState, player: PlaybackModel, online: Boolean,
+    favorite: Boolean, toggleFavorite: () -> Unit, close: () -> Unit, queue: () -> Unit, browse: (Int, String, String) -> Unit) {
     var lyricsVisible by rememberSaveable { mutableStateOf(false) }
     var timer by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().height(56.dp)) {
-            IconButton(onClick = close, modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Close Now Playing") }
-            Text("Now playing", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close Now Playing") }
+            Text("Now Playing", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            IconButton(onClick = queue) { Glyph("queue", "Open queue", tint = StillBlue) }
         }
-        if (song == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Choose a song from your library") }; return }
-        BoxWithConstraints(Modifier.weight(1f)) {
-            val landscape = maxWidth > maxHeight
-            val content: @Composable ColumnScope.() -> Unit = {
-                Spacer(Modifier.height(24.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(song.title, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                    IconButton(onClick = toggleFavorite) { Icon(if(favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if(favorite) "Remove from Favorites" else "Add to Favorites", tint = if(favorite) StillBlue else MaterialTheme.colorScheme.onSurface) }
-                }
-                Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(song.quality, color = StillBlue, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                var dragging by remember(song.id) { mutableStateOf<Float?>(null) }
-                val length = state.duration.coerceAtLeast(song.duration).coerceAtLeast(1)
-                Slider(value = dragging ?: (state.position.toFloat()/length).coerceIn(0f,1f), onValueChange = { dragging = it }, onValueChangeFinished = { dragging?.let { player.seek((it * length).toLong()) }; dragging = null }, modifier = Modifier.fillMaxWidth(), enabled = state.duration > 0,
-                    thumb = { Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onBackground, androidx.compose.foundation.shape.CircleShape)) },
-                    track = { slider ->
-                        val background = MaterialTheme.colorScheme.outlineVariant
-                        val accent = StillBlue
-                        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-                            drawLine(background, Offset(0f,size.height/2), Offset(size.width,size.height/2), size.height, androidx.compose.ui.graphics.StrokeCap.Round)
-                            drawLine(accent, Offset(0f,size.height/2), Offset(size.width*slider.value.coerceIn(0f,1f),size.height/2), size.height, androidx.compose.ui.graphics.StrokeCap.Round)
-                        }
-                    })
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(durationText(dragging?.let { (it*length).toLong() } ?: state.position), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(durationText(state.duration.coerceAtLeast(song.duration)), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Control("shuffle", "${state.mode.label}. Tap for ${state.mode.next().label}", player::cycleMode, state.mode == PlayMode.Shuffle)
-                    Control("previous", "Previous song", player::previous)
-                    FilledIconButton(onClick = player::toggle, modifier = Modifier.size(72.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = StillBlue, contentColor = MaterialTheme.colorScheme.onPrimary)) {
-                        Glyph(if(state.playing) "pause" else "play", if(state.playing) "Pause" else "Play", Modifier.size(30.dp), tint = MaterialTheme.colorScheme.onPrimary)
+        if (song == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Choose a song from your library") }
+            return
+        }
+        val duration = state.duration.takeIf { it > 0 } ?: song.duration
+        val lyricSong = remember(song, duration) { song.copy(duration = duration) }
+        val metadata: @Composable () -> Unit = { TrackHeading(song, favorite, toggleFavorite, browse) }
+        val transport: @Composable () -> Unit = {
+            PlayerTransport(state, duration, player, { timer = true })
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val wide = maxWidth >= 600.dp && maxWidth > maxHeight
+            if (wide) {
+                Row(Modifier.fillMaxSize().padding(horizontal = ScreenGutter, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    PlayerMat(lyricSong, state.position, online, lyricsVisible, { lyricsVisible = it }, player::seek,
+                        Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center) {
+                        metadata()
+                        transport()
                     }
-                    Control("next", "Next song", player::next)
-                    Control("clock", "Sleep timer", { timer = true }, state.timerRemaining > 0 || state.timerAtEnd)
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Control("lyrics", if(lyricsVisible) "Show artwork" else "Show lyrics", { lyricsVisible = !lyricsVisible }, lyricsVisible)
-                    Control("queue", "Open queue", queue)
+            } else {
+                val coverWidth = (maxHeight - 300.dp).coerceIn(176.dp, 440.dp)
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = ScreenGutter, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.widthIn(max = 500.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        metadata()
+                        PlayerMat(lyricSong, state.position, online, lyricsVisible, { lyricsVisible = it }, player::seek,
+                            Modifier.widthIn(max = coverWidth).fillMaxWidth().padding(vertical = 6.dp))
+                        transport()
+                    }
                 }
-                if(state.timerRemaining > 0 || state.timerAtEnd) Text(if(state.timerAtEnd) "Sleep timer · End of song" else "Sleep timer · ${durationText(state.timerRemaining)}", modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            }
-            if (landscape) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                Box(Modifier.weight(1f).fillMaxHeight().padding(bottom = 16.dp)) { ArtworkLyricsPanel(song.copy(duration = state.duration.takeIf { it > 0 } ?: song.duration), state.position, online, lyricsVisible, player::seek, Modifier.fillMaxSize()) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), content = content)
-            } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                Spacer(Modifier.height(16.dp))
-                ArtworkLyricsPanel(song.copy(duration = state.duration.takeIf { it > 0 } ?: song.duration), state.position, online, lyricsVisible, player::seek, Modifier.align(Alignment.CenterHorizontally).widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f))
-                content()
             }
         }
     }
-    if(timer) SleepTimerSheet(state.timerRemaining, state.timerAtEnd, { timer = false }, { minutes, atEnd -> player.timer(minutes, atEnd); timer = false })
+    if (timer) SleepTimerSheet(state.timerRemaining, state.timerAtEnd, { timer = false }) { minutes, atEnd ->
+        player.timer(minutes, atEnd)
+        timer = false
+    }
+}
+
+@Composable private fun TrackHeading(song: Song, favorite: Boolean, toggleFavorite: () -> Unit,
+    browse: (Int, String, String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(song.title, Modifier.weight(1f).clip(CoverShape).clickable(role = Role.Button, onClickLabel = "Browse album") {
+                browse(1, song.albumKey, song.album)
+            }.heightIn(min = 48.dp).wrapContentHeight(),
+                style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            FavoriteButton(favorite, toggleFavorite)
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            itemsIndexed(song.artistCredits, key = { _, credit -> credit.id }) { _, credit ->
+                Text(credit.name, Modifier.clip(CoverShape)
+                    .clickable(role = Role.Button, onClickLabel = "Browse artist") { browse(2, credit.id, credit.name) }
+                    .heightIn(min = 48.dp).widthIn(min = 48.dp, max = 260.dp).wrapContentHeight(),
+                    color = StillBlue, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(song.quality, modifier = Modifier.padding(bottom = 6.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace))
+    }
+}
+
+@Composable private fun PlayerMat(song: Song, position: Long, online: Boolean, lyrics: Boolean,
+    selectLyrics: (Boolean) -> Unit, seek: (Long) -> Unit, modifier: Modifier) {
+    Surface(modifier, shape = PlayerPanelShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        BoxWithConstraints(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            // A bounded landscape panel should make room for the switch before the artwork/lyrics body.
+            val boundedHeight = constraints.hasFixedHeight
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.selectableGroup().padding(bottom = 6.dp), horizontalArrangement = Arrangement.Center) {
+                    listOf(false to "Artwork", true to "Lyrics").forEach { (showLyrics, label) ->
+                        val active = lyrics == showLyrics
+                        Box(Modifier.clip(CoverShape)
+                            .background(if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer)
+                            .selectable(active, role = Role.Tab) { selectLyrics(showLyrics) }
+                            .heightIn(min = 48.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                            Text(label, style = MaterialTheme.typography.labelLarge,
+                                color = if (active) StillBlue else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                val panel = if (boundedHeight) Modifier.weight(1f).fillMaxWidth()
+                    else Modifier.fillMaxWidth().aspectRatio(1f)
+                Box(panel, contentAlignment = Alignment.Center) {
+                    val body = if (boundedHeight && !lyrics) Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true)
+                        else Modifier.fillMaxSize()
+                    ArtworkLyricsPanel(song, position, online, lyrics, seek, body)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable private fun PlayerTransport(state: PlaybackState, duration: Long, player: PlaybackModel, timer: () -> Unit) {
+    var dragging by remember(state.id) { mutableStateOf<Float?>(null) }
+    val length = duration.coerceAtLeast(1)
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)) {
+        Slider(
+            value = dragging ?: (state.position.toFloat() / length).coerceIn(0f, 1f),
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { dragging?.let { player.seek((it * length).toLong()) }; dragging = null },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = state.duration > 0
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            val label = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+            val color = MaterialTheme.colorScheme.onSurfaceVariant
+            Text(durationText(dragging?.let { (it * length).toLong() } ?: state.position), style = label, color = color)
+            Text(durationText(duration), style = label, color = color)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically) {
+            Control("previous", "Previous song", player::previous, enabled = state.connected)
+            Spacer(Modifier.width(16.dp))
+            FilledIconButton(onClick = player::toggle, enabled = state.connected, modifier = Modifier.size(width = 88.dp, height = 56.dp),
+                shape = MaterialTheme.shapes.medium) {
+                Glyph(if (state.playing) "pause" else "play", if (state.playing) "Pause" else "Play",
+                    Modifier.size(28.dp), MaterialTheme.colorScheme.onPrimary)
+            }
+            Spacer(Modifier.width(16.dp))
+            Control("next", "Next song", player::next, enabled = state.connected)
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            Control("shuffle", state.mode.label, player::cycleMode, state.mode == PlayMode.Shuffle, state.connected)
+            Control("repeat-one", if (state.repeatSong) "Turn Repeat Song off" else "Repeat Song",
+                player::toggleRepeat, state.repeatSong, state.connected)
+            val timerActive = state.timerAtEnd || state.timerRemaining > 0
+            TextButton(onClick = timer, enabled = state.connected, modifier = Modifier.heightIn(min = 48.dp)) {
+                Glyph("clock", null, Modifier.size(20.dp), if (timerActive) StillBlue else MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                Text(when {
+                    state.timerAtEnd -> "End of song"
+                    timerActive -> durationText(state.timerRemaining)
+                    else -> "Sleep timer"
+                })
+            }
+        }
+    }
 }
 @Composable private fun ArtworkLyricsPanel(song: Song, position: Long, online: Boolean, visible: Boolean, seek: (Long) -> Unit, modifier: Modifier) {
     val context = LocalContext.current
@@ -119,7 +214,7 @@ import kotlinx.coroutines.isActive
         if(visible) following = true
     }
     LaunchedEffect(active, visible, following, lyrics) { if(visible && following && active >= 0) list.scrollToItem((active - 2).coerceAtLeast(0)) }
-    Box(modifier.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface)) {
+    Box(modifier.clip(CoverShape).background(MaterialTheme.colorScheme.surface)) {
         if(!visible) Art(song, Modifier.fillMaxSize(), large = true)
         else Column(Modifier.fillMaxSize().padding(20.dp)) {
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -130,7 +225,7 @@ import kotlinx.coroutines.isActive
                 val connection = remember(song.id) { object : NestedScrollConnection { override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if(source == NestedScrollSource.UserInput) following = false; return Offset.Zero } } }
                 LazyColumn(Modifier.weight(1f).nestedScroll(connection), state = list, verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     itemsIndexed(lyrics.lines) { index, line -> Text(line.text.ifBlank { "♪" }, color = if(!lyrics.synced || active == index) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontSize = 20.sp, fontWeight = if(active == index) FontWeight.Bold else FontWeight.Medium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.titleLarge, fontWeight = if(active == index) FontWeight.Bold else FontWeight.Medium,
                         modifier = Modifier.fillMaxWidth().clickable(enabled = lyrics.synced) { seek(line.timeMs); following = true }.padding(vertical = 6.dp)) }
                 }
                 if(lyrics.synced && !following) TextButton(onClick = { following = true }) { Text("Resume following") }

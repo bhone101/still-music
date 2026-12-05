@@ -1,5 +1,14 @@
 # Changelog
 
+## Android 0.9.1 — preview (2026-12-05)
+
+- Open directly to Songs, with Albums, Artists, Playlists, Browse and toolbar search. Restyle Now Playing, the mini-player and queue in Still's light and dark palettes.
+- Add a 10-band EQ, mono audio, Repeat Song, and Clear Upcoming with Undo.
+- Add smart playlists, Forgotten Favorites, Never Played, Recently Added and a cancellable Library Health scan.
+- Add composer browsing, separate artist credits, playlist rename and reordering, adjustable type, automatic folder scans and repair of matching moved files.
+- Add offline playback for supported APE, WavPack and CAF files. Android manages audio routing and output sample rates.
+- Ship a development-signed APK for Android 9 and later. Device and accessibility checks are tracked in the [Android validation notes](android/VALIDATION.md).
+
 ## 0.3.0 — desktop preview (2026-12-04)
 
 - Add Windows x64 and Linux x64/ARM64 editions with the Still library, Now Playing, playlists, queue, lyrics and equalizer.

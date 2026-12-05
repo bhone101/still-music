@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 data class QueueItem(val index: Int, val id: String, val title: String, val artist: String, val key: String)
 data class PlaybackState(val connected: Boolean = false, val id: String? = null, val playing: Boolean = false, val position: Long = 0,
     val duration: Long = 0, val mode: PlayMode = PlayMode.Normal, val queue: List<QueueItem> = emptyList(), val currentIndex: Int = -1,
-    val error: String? = null, val timerRemaining: Long = 0, val timerAtEnd: Boolean = false)
+    val error: String? = null, val timerRemaining: Long = 0, val timerAtEnd: Boolean = false,
+    val repeatSong: Boolean = false, val queueUndo: Boolean = false, val effects: AudioEffects = AudioEffects())
 class PlaybackModel(app: Application) : AndroidViewModel(app) {
     private val mutable = MutableStateFlow(PlaybackState())
     val state = mutable.asStateFlow()
@@ -59,7 +60,8 @@ class PlaybackModel(app: Application) : AndroidViewModel(app) {
             position = p.currentPosition.coerceAtLeast(0), duration = p.duration.coerceAtLeast(0), queue = queue, currentIndex = p.currentMediaItemIndex,
             mode = when { p.shuffleModeEnabled -> PlayMode.Shuffle; else -> PlayMode.Normal },
             timerAtEnd = p.sessionExtras.getBoolean("timerAtEnd"), timerRemaining = (p.sessionExtras.getLong("timerEnd") - SystemClock.elapsedRealtime()).coerceAtLeast(0),
-            error = newAudioError ?: mutable.value.error)
+            repeatSong = p.sessionExtras.getBoolean("repeatSong"), queueUndo = p.sessionExtras.getBoolean("queueUndo"),
+            effects = AudioEffects.from(p.sessionExtras.getBundle("effects")), error = newAudioError ?: mutable.value.error)
     }
     fun tick() {
         val p = controller ?: return
@@ -75,14 +77,39 @@ class PlaybackModel(app: Application) : AndroidViewModel(app) {
             mutable.value = mutable.value.copy(error = null)
         }
     }
-    fun enqueue(song: Song, next: Boolean) {
-        controller?.sendCustomCommand(SessionCommand(PlaybackService.ENQUEUE, Bundle.EMPTY), Bundle().apply {
-            putString("uri", song.id); putString("title", song.title); putString("artist", song.artist); putString("album", song.album); putBoolean("next", next)
-        })
+    private fun command(action: String, args: Bundle = Bundle.EMPTY) {
+        controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
     }
+
+    fun enqueue(song: Song, next: Boolean) = enqueue(listOf(song), next)
     fun enqueue(songs: List<Song>, next: Boolean) {
-        // Play-next inserts immediately after the current song each time.
-        batchQueueCommands(songs, next, state.value.queue.isEmpty()).forEach { (song, insertNext) -> enqueue(song, insertNext) }
+        // Binder transactions are bounded. Preserve order across transactions as well.
+        val chunks = songs.chunked(50)
+        val alreadyQueued = state.value.queue.isNotEmpty()
+        val transaction = java.util.UUID.randomUUID().toString()
+        val pending = if (next && alreadyQueued) chunks.asReversed() else chunks
+        pending.forEachIndexed { index, entries ->
+            val playNext = next && (chunks.size == 1 || alreadyQueued || index == 0)
+            command(PlaybackService.ENQUEUE, Bundle().apply {
+                putBoolean("next", playNext)
+                putString("transaction", transaction)
+                entries.forEachIndexed { i, song ->
+                    putBundle(i.toString(), Bundle().apply {
+                        putString("uri", song.id); putString("title", song.title)
+                        putString("artist", song.artist); putString("album", song.album)
+                    })
+                }
+            })
+        }
+    }
+    fun clearUpcoming() = command(PlaybackService.QUEUE_CLEAR)
+    fun undoQueue() = command(PlaybackService.QUEUE_UNDO)
+    fun toggleRepeat() = command(PlaybackService.REPEAT)
+    fun effects(settings: AudioEffects) = command(PlaybackService.EFFECTS, settings.bundle())
+    fun repairQueue(paths: Map<String, String>) {
+        paths.entries.chunked(100).forEach { entries ->
+            command(PlaybackService.REMAP, Bundle().apply { entries.forEach { putString(it.key, it.value) } })
+        }
     }
 
     fun toggle() { controller?.run {
@@ -108,7 +135,6 @@ class PlaybackModel(app: Application) : AndroidViewModel(app) {
     fun cycleMode() { controller?.run {
         val next = mutable.value.mode.next()
         shuffleModeEnabled = next == PlayMode.Shuffle
-        repeatMode = Player.REPEAT_MODE_OFF
         refresh()
     } }
     fun timer(minutes: Int, atEnd: Boolean = false) { controller?.sendCustomCommand(SessionCommand(PlaybackService.TIMER, Bundle.EMPTY), Bundle().apply { putInt("minutes", minutes); putBoolean("atEnd", atEnd) }) }

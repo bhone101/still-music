@@ -15,6 +15,11 @@ Apple frameworks and system fonts are provided by macOS and are not copied into 
 
 The separate StillDecoder executable is built from unmodified FFmpeg 8.0.1 under LGPL 2.1-or-later, with GPL, nonfree components, network protocols and external libraries disabled. Source archive: `Vendor/ffmpeg/ffmpeg-8.0.1.tar.xz`; upstream: https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz. SHA-256: `05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41`.
 
+The Android preview dynamically links to FFmpeg 8.0.1 for its offline audio
+decoder and Library Health. The same source archive applies. Android build
+instructions and settings are in `scripts/build-android-codecs.sh`. The APK
+includes the LGPL text in its license assets.
+
 The complete corresponding source archive, license text and build script are also distributed inside the app under `Contents/Resources/ThirdPartyLicenses`. To rebuild or modify the decoder, extract the source archive and use the configure/make commands in `scripts/build-decoder.sh`; replace `Contents/MacOS/StillDecoder` with your build and re-sign your local app. Still's MIT license does not replace FFmpeg's license.
 
 

@@ -24,6 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -43,7 +48,18 @@ class MainActivity : ComponentActivity() {
     val library by libraryModel.state.collectAsStateWithLifecycle()
     val playback by playbackModel.state.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf("library") }
-    var destination by rememberSaveable { mutableStateOf("home") }
+    var browseTab by rememberSaveable { mutableIntStateOf(-1) }
+    var browseKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var browseTitle by rememberSaveable { mutableStateOf("") }
+    fun browse(tab: Int, key: String, title: String) {
+        browseTab = tab
+        browseKey = key
+        browseTitle = title
+        page = "library"
+    }
+    LaunchedEffect(playback.connected, library.library.moved) {
+        if (playback.connected && library.library.moved.isNotEmpty()) playbackModel.repairQueue(library.library.moved)
+    }
     val current = remember(library.library.songs, playback.id) { library.library.songs.firstOrNull { it.id == playback.id } }
     LaunchedEffect(playback.id, playback.duration) { playback.id?.let { libraryModel.recordDuration(it, playback.duration) } }
     val lyricsRepository = remember { LyricsRepository(libraryModel.getApplication()) }
@@ -65,35 +81,34 @@ class MainActivity : ComponentActivity() {
     val addMusic = { picker.launch(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while(true) { playbackModel.tick(); delay(400) } } }
-    BackHandler(page == "library" && destination != "home") { destination = "home" }
+    LaunchedEffect(lifecycle, library.loading) {
+        if (!library.loading) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { libraryModel.scanIfDue(); delay(300_000) }
+        }
+    }
     BackHandler(page != "library") { page = if(page == "queue") "player" else "library" }
     val activity = androidx.activity.compose.LocalActivity.current as? ComponentActivity
     SideEffect {
         val style = if(library.dark) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
-    StillTheme(library.dark) {
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * library.textScale)) { StillTheme(library.dark) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 Box(Modifier.weight(1f)) {
-                    screens.SaveableStateProvider(if (page == "library") destination else page) { when(page) {
-                        "settings" -> SettingsScreen(library, libraryModel, addMusic) { page = "library" }
-                        "player" -> PlayerScreen(current, playback, playbackModel, library.online, current?.id in library.library.favorites, { current?.let { libraryModel.favorite(it.id) } }, { page = "library" }, { page = "queue" })
+                    screens.SaveableStateProvider(page) { when(page) {
+                        "settings" -> SettingsScreen(library, libraryModel, playback, playbackModel, addMusic) { page = "library" }
+                        "health" -> LibraryHealthScreen(library.health, libraryModel::scanHealth, libraryModel::cancelHealth) { page = "library" }
+                        "player" -> PlayerScreen(current, playback, playbackModel, library.online, current?.id in library.library.favorites, { current?.let { libraryModel.favorite(it.id) } }, { page = "library" }, { page = "queue" }, ::browse)
                         "queue" -> QueueScreen(playback, playbackModel, library.library.songs) { page = "player" }
-                        else -> LibraryScreen(destination, library, libraryModel, playbackModel, playback.id, playback.connected, addMusic, { page = "settings" }, { deleteCandidate = it })
+                        else -> LibraryScreen(library, libraryModel, playbackModel, playback.id, playback.connected, addMusic, { page = "settings" }, { deleteCandidate = it }, { page = "health" }, browseTab, browseKey, browseTitle, { browseKey = null })
                     } }
                 }
-                if(page == "library") {
+                if (page == "library" && !keyboardVisible) {
                     MiniPlayer(current, playback, { page = "player" }, playbackModel::toggle, current?.id in library.library.favorites) { current?.let { libraryModel.favorite(it.id) } }
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
-                        listOf("home" to "Home", "search" to "Search", "library" to "Library").forEach { (route, label) ->
-                            NavigationBarItem(selected = destination == route, onClick = { destination = route },
-                                icon = { if(route == "search") Icon(Icons.Default.Search, null) else if(route == "home") Icon(Icons.Default.Home, null) else Glyph("queue", null) },
-                                label = { Text(label) }, colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.onBackground, selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                                    indicatorColor = androidx.compose.ui.graphics.Color.Transparent))
-                        }
-                    }
+
                 }
             }
         }
@@ -108,15 +123,17 @@ class MainActivity : ComponentActivity() {
         library.editing?.let { TagProgressDialog(it, libraryModel) }
         library.message?.let { message -> AlertDialog(onDismissRequest = libraryModel::dismissMessage, title = { Text("Library") }, text = { Text(message) }, confirmButton = { TextButton(onClick = libraryModel::dismissMessage) { Text("OK") } }) }
         playback.error?.let { message -> AlertDialog(onDismissRequest = playbackModel::dismissError, title = { Text("Playback") }, text = { Text(message) }, confirmButton = { TextButton(onClick = playbackModel::dismissError) { Text("OK") } }) }
-    }
+    } }
 }
 @Composable internal fun Header(title: String, back: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
     }
 }
-@Composable private fun SettingsScreen(state: LibraryState, model: LibraryModel, add: () -> Unit, close: () -> Unit) {
+@Composable private fun SettingsScreen(state: LibraryState, model: LibraryModel, playback: PlaybackState, player: PlaybackModel, add: () -> Unit, close: () -> Unit) {
     var recoveryConfirmation by remember { mutableStateOf(false) }
     if (recoveryConfirmation) AlertDialog(onDismissRequest = { recoveryConfirmation = false }, title = { Text("Recover interrupted tag edits?") },
         text = { Text("This restores the retained original audio files for ${state.tagRecoveryCount} interrupted edits. Any changes made to those files since the interruption will be replaced.") },
@@ -140,6 +157,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        Text("Text size · ${(state.textScale * 100).roundToInt()}%", modifier = Modifier.padding(top = 12.dp))
+        var textScale by remember { mutableStateOf<Float?>(null) }
+        Slider(textScale ?: state.textScale, { textScale = it }, onValueChangeFinished = {
+            textScale?.let { model.textScale(it) }; textScale = null
+        }, valueRange = .85f..1.30f, steps = 8, modifier = Modifier.semantics { contentDescription = "Text size" })
+        PlaybackSettings(playback, player)
         val widgetContext = androidx.compose.ui.platform.LocalContext.current
         val widgetManager = remember(widgetContext) { android.appwidget.AppWidgetManager.getInstance(widgetContext) }
         Spacer(Modifier.height(20.dp)); Text("Listening", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)

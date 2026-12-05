@@ -43,16 +43,43 @@ class ListeningHistory internal constructor(context: Context) {
     private val preferences = context.getSharedPreferences("still-listening-history", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(read())
     val plays = mutable.asStateFlow()
+    private val readLastPlayedOnce by lazy {
+        val json = runCatching { JSONObject(preferences.getString("lastPlayed", "{}").orEmpty()) }.getOrElse { JSONObject() }
+        json.keys().asSequence().associateWith { json.optLong(it) }.filterValues { it > 0 }
+    }
+
+    private val recent = MutableStateFlow(readLastPlayedOnce + mutable.value.groupBy { it.id }.mapValues { (id, entries) ->
+        maxOf(readLastPlayedOnce.getOrDefault(id, 0L), entries.maxOf { it.at })
+    })
+    val lastPlayed = recent.asStateFlow()
+
     private fun read(): List<Listen> = try {
         val array = JSONArray(preferences.getString("plays", "[]"))
-        val now = System.currentTimeMillis()
         (0 until array.length()).map { array.getJSONObject(it).let { o -> Listen(o.getString("id"), o.getLong("at")) } }
-            .filter { it.at > now - REPEAT_WINDOW_MS && it.at <= now }
     } catch (_: Exception) { emptyList() }
-    fun record(id: String, now: Long = System.currentTimeMillis()) {
-        val recent = mutable.value.filter { it.at > now - REPEAT_WINDOW_MS && it.at <= now } + Listen(id, now)
-        preferences.edit().putString("plays", JSONArray(recent.map { JSONObject().put("id", it.id).put("at", it.at) }).toString()).apply()
-        mutable.value = recent
+
+    init {
+        val now = System.currentTimeMillis()
+        save(mutable.value.filter { it.at > now - REPEAT_WINDOW_MS && it.at <= now }, recent.value)
+    }
+
+    @Synchronized fun record(id: String, now: Long = System.currentTimeMillis()) {
+        val plays = mutable.value.filter { it.at > now - REPEAT_WINDOW_MS && it.at <= now } + Listen(id, now)
+        save(plays, recent.value + (id to maxOf(recent.value[id] ?: 0L, now)))
+    }
+    @Synchronized fun repair(paths: Map<String, String>) {
+        val last = mutableMapOf<String, Long>()
+        recent.value.forEach { (old, at) ->
+            val id = paths[old] ?: old
+            last[id] = maxOf(last[id] ?: 0L, at)
+        }
+        save(mutable.value.map { it.copy(id = paths[it.id] ?: it.id) }, last)
+    }
+    private fun save(plays: List<Listen>, last: Map<String, Long>) {
+        preferences.edit().putString("plays", JSONArray(plays.map { JSONObject().put("id", it.id).put("at", it.at) }).toString())
+            .putString("lastPlayed", JSONObject(last).toString()).apply()
+        mutable.value = plays
+        recent.value = last
     }
     companion object {
         @Volatile private var instance: ListeningHistory? = null

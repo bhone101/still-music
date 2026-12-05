@@ -5,10 +5,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -23,6 +26,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -31,12 +39,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun LibraryScreen(destination: String, state: LibraryState, model: LibraryModel, playback: PlaybackModel, currentId: String?, connected: Boolean, addMusic: () -> Unit, settings: () -> Unit, deleteSong: (Song) -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(-1) }
+@Composable internal fun LibraryScreen(state: LibraryState, model: LibraryModel, playback: PlaybackModel, currentId: String?, connected: Boolean, addMusic: () -> Unit, settings: () -> Unit, deleteSong: (Song) -> Unit, openHealth: () -> Unit,
+    browseTab: Int, browseKey: String?, browseTitle: String, browseDone: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     var groupTitle by rememberSaveable { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var editPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var deletePlaylist by remember { mutableStateOf<Playlist?>(null) }
     var editingSongs by remember { mutableStateOf<List<Song>?>(null) }
     var details by remember { mutableStateOf<Song?>(null) }
@@ -46,164 +57,242 @@ import androidx.compose.ui.unit.sp
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     val history = remember { ListeningHistory.get(model.getApplication()) }
     val listens by history.plays.collectAsState()
+    val lastPlayed by history.lastPlayed.collectAsState()
+    LaunchedEffect(browseKey) {
+        if (browseKey != null) {
+            tab = browseTab; group = browseKey; groupTitle = browseTitle; searching = false; search = ""; browseDone()
+        }
+    }
     var rankingTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { rankingTime = System.currentTimeMillis(); kotlinx.coroutines.delay(60_000) } }
-    LaunchedEffect(tab, group, search) { selectedIds = emptySet() }
-    androidx.activity.compose.BackHandler(selectedIds.isNotEmpty()) { selectedIds = emptySet() }
-    androidx.activity.compose.BackHandler(group != null && selectedIds.isEmpty()) { group = null }
-    androidx.activity.compose.BackHandler(tab >= 0 && group == null && selectedIds.isEmpty()) { tab = -1 }
+    fun back() {
+        when {
+            selectedIds.isNotEmpty() -> selectedIds = emptySet()
+            searching -> { searching = false; search = "" }
+            group != null -> group = null
+            tab in 4..6 -> tab = 7
+        }
+    }
+    LaunchedEffect(tab, group, searching, search) { selectedIds = emptySet() }
+    androidx.activity.compose.BackHandler(selectedIds.isNotEmpty() || searching || group != null || tab in 4..6) { back() }
+    val view = if (searching) 0 else tab
+    val collectionId = if (searching) null else group
     val library = state.library
+    val songsById = remember(library.songs) { library.songs.associateBy { it.id } }
+    val currentPlaylist = library.playlists.firstOrNull { it.id == collectionId }
+    val manual = currentPlaylist?.takeIf { it.rules == null }
+    val discovery = remember(library, lastPlayed, rankingTime) {
+        DiscoveryCollection.entries.associateWith { it.songs(library, lastPlayed, rankingTime) }
+    }
     val repeats = remember(listens, library.songs, rankingTime) { rankedRepeats(listens, library.songs.map { it.id }.toSet(), System.currentTimeMillis()) }
     val sortedLibrarySongs = remember(library.songs, state.sort, state.descending) { sortedSongs(library.songs, state.sort, state.descending) }
-    val filtered = remember(sortedLibrarySongs, search, group, tab) { sortedLibrarySongs.filter { (group != null && tab == 3) || search.isBlank() || "${it.title} ${it.artist} ${it.album} ${it.folder} ${it.genre}".contains(search, true) } }
-    Column(Modifier.fillMaxSize()) {
-        val categoryTitle = when(tab) { 0 -> "Songs"; 1 -> "Albums"; 2 -> "Artists"; 4 -> "Folders"; 5 -> "Genres"; else -> "Library" }
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if(group != null || (tab >= 0)) IconButton(onClick = { if(group != null) group = null else tab = -1 }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-            }
-            Text(if(group != null) groupTitle else when(destination) { "search" -> "Search"; "home" -> if(tab == -1) greeting() else categoryTitle; else -> categoryTitle },
-                Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if(tab == 3 && group != null && group != "on-repeat") IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, "Add songs") }
-            if(group == null) {
-                if(destination == "library") IconButton(onClick = { creatingSongs = emptyList(); create = true }) { Icon(Icons.Default.Add, "New playlist") }
-                if(destination == "home") IconButton(onClick = model::scan, enabled = !state.scanning) { Icon(Icons.Default.Refresh, "Scan library") }
-                IconButton(onClick = settings) { Icon(Icons.Default.Settings, "Settings", Modifier.size(22.dp)) }
-            }
+    val query = search.trim()
+    val filtered = remember(sortedLibrarySongs, query, searching) {
+        if (!searching || query.isEmpty()) sortedLibrarySongs else sortedLibrarySongs.filter {
+            "${it.title} ${it.artist} ${it.album} ${it.folderLabel} ${it.genre} ${it.composer} ${it.albumArtist}".contains(query, true)
         }
-        if(destination == "search") MusicSearch(search, { search = it; tab = if(it.isBlank()) -1 else 0; group = null }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp))
-        if (tab == 0 || (group != null && tab != 3)) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (group == null) "${filtered.size} songs" else "", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            var sorting by remember { mutableStateOf(false) }
-            Box {
-                TextButton(onClick = { sorting = true }) { Text(state.sort.label) }
-                DropdownMenu(sorting, { sorting = false }) {
-                    SongSort.entries.forEach { option -> DropdownMenuItem(text = { Text(option.label) }, trailingIcon = { if (state.sort == option) Icon(Icons.Default.Check, "Selected") }, onClick = { model.sort(option); sorting = false }) }
-                    HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Reverse order") }, trailingIcon = { if (state.descending) Icon(Icons.Default.Check, "Selected") }, onClick = { model.sort(state.sort, !state.descending); sorting = false })
+    }
+    val panes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    Column(Modifier.fillMaxSize()) {
+        val nested = collectionId != null || tab in 4..6
+        val title = when {
+            searching -> "Search"
+            collectionId != null -> currentPlaylist?.name ?: groupTitle
+            tab == 4 -> "Folders"
+            tab == 5 -> "Genres"
+            tab == 6 -> "Composers"
+            else -> "Library"
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp)
+            .padding(start = if (nested || searching) 4.dp else 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (nested || searching) IconButton(onClick = ::back) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, if (searching) "Close search" else "Back")
+            } else Icon(painterResource(R.drawable.ic_still_monochrome), null,
+                Modifier.size(40.dp).offset(x = (-4).dp), tint = StillBlue)
+            Text(title, Modifier.weight(1f),
+                style = if (nested || searching) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!searching && view == 3 && (collectionId == "favorites" || manual != null)) {
+                IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, "Add songs") }
+            }
+            if (!searching && currentPlaylist != null) {
+                IconButton(onClick = { editPlaylist = currentPlaylist }) {
+                    Icon(Icons.Default.Edit, if (currentPlaylist.rules == null) "Rename playlist" else "Edit smart playlist")
                 }
             }
+            if (!searching && !nested) {
+                IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search library") }
+                if (view == 3) IconButton(onClick = { creatingSongs = emptyList(); create = true }) {
+                    Icon(Icons.Default.Add, "New playlist")
+                }
+                var actions by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { actions = true }) { Icon(Icons.Default.MoreVert, "Library options") }
+                    DropdownMenu(actions, { actions = false }) {
+                        DropdownMenuItem(text = { Text("Add music") }, enabled = !state.scanning && !state.loading,
+                            onClick = { actions = false; addMusic() })
+                        DropdownMenuItem(text = { Text("Scan library") }, enabled = !state.scanning && !state.loading,
+                            onClick = { actions = false; model.scan() })
+                        DropdownMenuItem(text = { Text("Settings") }, onClick = { actions = false; settings() })
+                    }
+                }
+            }
+        }
+        if (searching) {
+            val focus = remember { FocusRequester() }
+            MusicSearch(search, { search = it }, Modifier.padding(horizontal = ScreenGutter).padding(bottom = 10.dp).focusRequester(focus))
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        } else if (!nested) {
+            LibraryIndex(view) { tab = it }
         }
         if (state.scanning || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        when {
-            state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading library…") }
-            library.songs.isEmpty() && tab != 3 -> Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Your music, here.", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp)); Text("Choose a folder to start listening.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(24.dp)); Button(onClick = addMusic, enabled = !state.scanning) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Add music") }
-            }
-            destination == "home" && tab == -1 -> HomeBrowse(library, listens, connected,
-                open = { category, key, title -> tab = category; group = key; groupTitle = title },
-                play = { playback.play(library.songs, it.id) })
-            destination == "search" && tab == -1 -> Column(Modifier.weight(1f)) {
-                Text("Browse all", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(20.dp))
-                LazyVerticalGrid(columns = GridCells.Fixed(2), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(listOf(0 to "Songs", 1 to "Albums", 2 to "Artists", 5 to "Genres", 4 to "Folders")) { (index, title) ->
-                        Box(Modifier.fillMaxWidth().heightIn(min = 88.dp).clip(RoundedCornerShape(8.dp)).background(if(index % 2 == 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant).clickable { tab = index }.padding(16.dp), contentAlignment = Alignment.BottomStart) {
-                            Text(title, fontWeight = FontWeight.Bold, color = if(index % 2 == 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+
+        panes.SaveableStateProvider(when {
+            searching -> "search"
+            collectionId != null -> "collection"
+            else -> "section:$view"
+        }) {
+            when {
+                state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading library…") }
+                searching && query.isEmpty() -> Unit
+                library.songs.isEmpty() && view != 3 && view != 7 && !searching -> EmptyLibrary(addMusic, !state.scanning)
+                view == 7 && collectionId == null -> LazyColumn(
+                    contentPadding = PaddingValues(horizontal = ScreenGutter, vertical = 12.dp)
+                ) {
+                    item { BrowseRow("Recently played", "clock") { group = "recently-played"; groupTitle = "Recently played" } }
+                    item { BrowseRow("Folders", "folder") { tab = 4 } }
+                    item { BrowseRow("Genres", "lyrics") { tab = 5 } }
+                    item { BrowseRow("Composers", "art") { tab = 6 } }
+                    item { BrowseRow("Library Health", "health", open = openHealth) }
+                }
+                view == 0 || collectionId != null -> {
+                    val songs = when(view) {
+                        1 -> filtered.filter { it.albumKey == collectionId }
+                        2 -> filtered.filter { song -> song.artistCredits.any { it.id == collectionId } }
+                        4 -> filtered.filter { it.folderKey == collectionId }
+                        5 -> filtered.filter { it.genreLabel == collectionId }
+                        6 -> filtered.filter { it.composerLabel == collectionId }
+                        3 -> if (collectionId == "favorites") filtered.filter { it.id in library.favorites } else if (collectionId == "on-repeat") {
+                            val byId = filtered.associateBy { it.id }; repeats.mapNotNull { byId[it] }
+                        } else {
+                            val collection = DiscoveryCollection.entries.firstOrNull { it.id == collectionId }
+                            val rules = currentPlaylist?.rules
+                            when {
+                                collection != null -> discovery.getValue(collection)
+                                rules != null -> filtered.filter { rules.matches(it, library.favorites, lastPlayed) }
+                                else -> {
+                                    val byId = filtered.associateBy { it.id }
+                                    currentPlaylist?.songs.orEmpty().mapNotNull { byId[it] }
+                                }
+                            }
+                        }
+                        7 -> remember(lastPlayed, filtered) {
+                            filtered.filter { it.id in lastPlayed }.sortedByDescending { lastPlayed.getValue(it.id) }.take(50)
+                        }
+                        else -> filtered
+                    }
+                    val selectedSongs = songs.filter { it.id in selectedIds }
+                    if (selectedSongs.isEmpty()) CollectionToolbar(songs.size, state.sort, state.descending,
+                        sortable = view != 3 && view != 7, sort = model::sort,
+                        play = if (collectionId != null && songs.isNotEmpty() && connected) ({ playback.play(songs, songs.first().id) }) else null)
+                    if (selectedSongs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { selectedIds = emptySet() }) { Text("Cancel") }
+                        Text("${selectedSongs.size} selected", Modifier.weight(1f))
+                        TextButton(onClick = { selectedIds = songs.map { it.id }.toSet() }) { Text("Select all") }
+                        var selectionMenu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { selectionMenu = true }) { Icon(Icons.Default.MoreVert, "Selected song actions") }
+                            DropdownMenu(selectionMenu, { selectionMenu = false }) {
+                                DropdownMenuItem(text = { Text("Play next") }, enabled = connected, onClick = { playback.enqueue(selectedSongs, true); selectionMenu = false })
+                                DropdownMenuItem(text = { Text("Add to queue") }, enabled = connected, onClick = { playback.enqueue(selectedSongs, false); selectionMenu = false })
+                                DropdownMenuItem(text = { Text("Edit tags") }, enabled = state.editing?.running != true && !state.scanning, onClick = { editingSongs = selectedSongs; selectionMenu = false })
+                                DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { playlistSongs = selectedSongs; selectionMenu = false })
+                                if (manual != null) DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = { model.removeFromPlaylist(group.orEmpty(), selectedSongs.map { it.id }); selectedIds = emptySet(); selectionMenu = false })
+                            }
                         }
                     }
-                }
-            }
-            destination == "library" && tab == -1 -> Column(Modifier.weight(1f)) {
-                Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(3 to "Playlists", 1 to "Albums", 2 to "Artists").forEach { (index, label) -> SuggestionChip(onClick = { tab = index }, label = { Text(label) }) }
-                }
-                LazyColumn {
-                    item { Text("Your collections", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                    item { ListItem(headlineContent = { Text("Favorites") }, supportingContent = { Text("Playlist · ${library.favorites.size} songs") }, leadingContent = { CollectionBadge { Icon(Icons.Default.Favorite, null, tint = StillBlue) } }, modifier = Modifier.clickable { tab = 3; group = "favorites"; groupTitle = "Favorites" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
-                    item { ListItem(headlineContent = { Text("On Repeat") }, supportingContent = { Text("Your most-played songs") }, leadingContent = { CollectionBadge { Glyph("repeat", null) } }, modifier = Modifier.clickable { tab = 3; group = "on-repeat"; groupTitle = "On Repeat" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
-                    items(library.playlists, key = { "playlist:${it.id}" }) { playlist ->
-                        ListItem(headlineContent = { Text(playlist.name) }, supportingContent = { Text("Playlist · ${playlist.songs.size} songs") }, leadingContent = { CollectionBadge { Glyph("queue", null) } }, modifier = Modifier.clickable { tab = 3; group = playlist.id; groupTitle = playlist.name }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+                    if (songs.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(when {
+                            searching -> "No matching music"
+                            collectionId == "on-repeat" || collectionId == "recently-played" -> "Songs appear here after you listen."
+                            manual != null || collectionId == "favorites" -> "Add songs to start this playlist."
+                            else -> "No songs in this collection"
+                        }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    items(library.songs.distinctBy { it.albumKey }, key = { "album:${it.albumKey}" }) { song ->
-                        ListItem(headlineContent = { Text(song.album) }, supportingContent = { Text("Album · ${song.artist}") }, leadingContent = { Art(song, Modifier.size(48.dp)) }, modifier = Modifier.clickable { tab = 1; group = song.albumKey; groupTitle = song.album }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
-                    }
-                    item { Row(Modifier.padding(20.dp)) { TextButton(onClick = addMusic) { Text("Add music") }; TextButton(onClick = model::scan, enabled = !state.scanning) { Text("Scan library") } } }
-                }
-            }
-            tab == 0 || group != null -> {
-                val songs = when(tab) {
-                    1 -> filtered.filter { it.albumKey == group }
-                    2 -> filtered.filter { it.artist == group }
-                    4 -> filtered.filter { it.folderKey == group }
-                    5 -> filtered.filter { it.genreLabel == group }
-                    3 -> if (group == "favorites") filtered.filter { it.id in library.favorites } else if (group == "on-repeat") {
-                        val byId = filtered.associateBy { it.id }; repeats.mapNotNull { byId[it] }
-                    } else {
-                        val ids = library.playlists.firstOrNull { it.id == group }?.songs.orEmpty()
-                        val byId = filtered.associateBy { it.id }; ids.mapNotNull { byId[it] }
-                    }
-                    else -> filtered
-                }
-                val selectedSongs = songs.filter { it.id in selectedIds }
-                if (group == "on-repeat") Text("Your most-played songs from the last 30 days.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
-                if (selectedSongs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { selectedIds = emptySet() }) { Text("Cancel") }
-                    Text("${selectedSongs.size} selected", Modifier.weight(1f))
-                    TextButton(onClick = { selectedIds = songs.map { it.id }.toSet() }) { Text("Select all") }
-                    var selectionMenu by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { selectionMenu = true }) { Icon(Icons.Default.MoreVert, "Selected song actions") }
-                        DropdownMenu(selectionMenu, { selectionMenu = false }) {
-                            DropdownMenuItem(text = { Text("Play next") }, enabled = connected, onClick = { playback.enqueue(selectedSongs, true); selectionMenu = false })
-                            DropdownMenuItem(text = { Text("Add to queue") }, enabled = connected, onClick = { playback.enqueue(selectedSongs, false); selectionMenu = false })
-                            DropdownMenuItem(text = { Text("Edit tags") }, enabled = state.editing?.running != true && !state.scanning, onClick = { editingSongs = selectedSongs; selectionMenu = false })
-                            DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { playlistSongs = selectedSongs; selectionMenu = false })
-                            if (tab == 3 && group != "favorites" && group != "on-repeat") DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = { model.removeFromPlaylist(group.orEmpty(), selectedSongs.map { it.id }); selectedIds = emptySet(); selectionMenu = false })
+                    val songListState = key(if (searching) query else collectionId) { androidx.compose.foundation.lazy.rememberLazyListState() }
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    LaunchedEffect(songs, songListState) {
+                        snapshotFlow { songListState.firstVisibleItemIndex }.collectLatest { first ->
+                            songs.drop(first).take(40).forEach { Artwork.load(context, it) }
                         }
                     }
+                    if (songs.isNotEmpty()) LazyColumn(Modifier.weight(1f), state = songListState,
+                        contentPadding = PaddingValues(vertical = 4.dp)) { items(songs, key = { it.id }) { song ->
+                        val targets = if (song.id in selectedIds) selectedSongs else listOf(song)
+                        SongRow(song, song.id == currentId, song.id in library.favorites, connected,
+                            selected = song.id in selectedIds, selectionCount = targets.size,
+                            select = { selectedIds = if (song.id in selectedIds) selectedIds - song.id else selectedIds + song.id },
+                            play = { if (selectedIds.isNotEmpty()) selectedIds = if (song.id in selectedIds) selectedIds - song.id else selectedIds + song.id else playback.play(songs, song.id) },
+                            playNext = { playback.enqueue(targets, true) }, enqueue = { playback.enqueue(targets, false) }, favorite = { model.favorite(song.id) }, add = { playlistSongs = targets }, details = { details = song }, edit = { editingSongs = targets }, delete = { deleteSong(song) },
+                            moveUp = if (manual != null && targets.size == 1 && manual.songs.indexOf(song.id) > 0) ({ model.movePlaylistSong(manual.id, song.id, -1) }) else null,
+                            moveDown = if (manual != null && targets.size == 1 && manual.songs.indexOf(song.id) in 0 until manual.songs.lastIndex) ({ model.movePlaylistSong(manual.id, song.id, 1) }) else null,
+                            remove = if (manual != null) ({ model.removeFromPlaylist(group.orEmpty(), targets.map { it.id }); selectedIds = selectedIds - targets.map { it.id }.toSet() }) else null)
+                    } }
                 }
-                if (songs.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(if (search.isNotBlank()) "No matching music" else if (group == "on-repeat") "Keep listening. Your most-played songs will appear here automatically." else "No songs yet. Add songs from their ⋮ menu.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                val songListState = androidx.compose.foundation.lazy.rememberLazyListState()
-                val context = androidx.compose.ui.platform.LocalContext.current
-                LaunchedEffect(songs, songListState) {
-                    snapshotFlow { songListState.firstVisibleItemIndex }.collectLatest { first ->
-                        songs.drop(first).take(40).forEach { Artwork.load(context, it) }
+                view in listOf(1, 2, 4, 5, 6) -> {
+                    val credits = remember(filtered, view) {
+                        if (view == 2) filtered.flatMap { song -> song.artistCredits.map { it to song } } else emptyList()
                     }
+                    val names = remember(credits) { credits.associate { it.first.id to it.first.name } }
+                    val groups = remember(filtered, view, credits) {
+                        if (view == 2) credits.groupBy({ it.first.id }, { it.second })
+                        else filtered.groupBy { when (view) { 1 -> it.albumKey; 4 -> it.folderKey; 6 -> it.composerLabel; else -> it.genreLabel } }
+                    }
+                    if (view == 1) LazyVerticalGrid(columns = GridCells.Adaptive(138.dp), modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = ScreenGutter, end = ScreenGutter, top = 16.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(groups.keys.sortedBy { groups[it]?.first()?.album }, key = { it }) { key ->
+                            val album = groups.getValue(key).first()
+                            Surface(onClick = { group = key; groupTitle = album.album }, shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surface) {
+                                Column {
+                                    Art(album, Modifier.fillMaxWidth().aspectRatio(1f))
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text(album.album, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(album.albumArtist.ifBlank { album.artist }, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    } else
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = ScreenGutter, vertical = 8.dp)) {
+                        items(groups.keys.sortedWith(String.CASE_INSENSITIVE_ORDER), key = { it }) { key ->
+                        val songs = groups.getValue(key); val title = when (view) { 1 -> songs.first().album; 4 -> songs.first().folderLabel; 2 -> names[key] ?: key; else -> key }
+                        BrowseRow(title, subtitle = songCount(songs.size), song = songs.first()) { group = key; groupTitle = title }
+                    } }
                 }
-                LazyColumn(Modifier.weight(1f), state = songListState) { items(songs, key = { it.id }) { song ->
-                    val targets = if (song.id in selectedIds) selectedSongs else listOf(song)
-                    SongRow(song, song.id == currentId, song.id in library.favorites, connected,
-                        selected = song.id in selectedIds, selectionCount = targets.size,
-                        select = { selectedIds = if (song.id in selectedIds) selectedIds - song.id else selectedIds + song.id },
-                        play = { if (selectedIds.isNotEmpty()) selectedIds = if (song.id in selectedIds) selectedIds - song.id else selectedIds + song.id else playback.play(songs, song.id) },
-                        playNext = { playback.enqueue(targets, true) }, enqueue = { playback.enqueue(targets, false) }, favorite = { model.favorite(song.id) }, add = { playlistSongs = targets }, details = { details = song }, edit = { editingSongs = targets }, delete = { deleteSong(song) },
-                        remove = if (tab == 3 && group != "favorites" && group != "on-repeat") ({ model.removeFromPlaylist(group.orEmpty(), targets.map { it.id }); selectedIds = selectedIds - targets.map { it.id }.toSet() }) else null)
-                } }
-            }
-            tab == 1 || tab == 2 || tab == 4 || tab == 5 -> {
-                val groups = remember(filtered, tab) { filtered.groupBy { when (tab) { 1 -> it.albumKey; 2 -> it.artist; 4 -> it.folderKey; else -> it.genreLabel } } }
-                if(tab == 1) LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    items(groups.keys.sortedBy { groups[it]?.first()?.album }, key = { it }) { key ->
-                        val album = groups.getValue(key).first()
-                        Column(Modifier.clickable { group = key; groupTitle = album.album }) {
-                            Art(album, Modifier.fillMaxWidth().aspectRatio(1f))
-                            Text(album.album, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(album.albumArtist.ifBlank { album.artist }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                    item { LibrarySectionTitle("For you") }
+                    item { ListItem(headlineContent = { Text("Favorites") }, supportingContent = { val count = library.songs.count { it.id in library.favorites }; Text("$count ${if(count == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Icon(Icons.Default.Favorite, null, tint = StillBlue) } }, modifier = Modifier.clickable { group = "favorites"; groupTitle = "Favorites" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
+                    item { ListItem(headlineContent = { Text("On Repeat") }, supportingContent = { Text("${repeats.size} ${if (repeats.size == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Glyph("repeat", null, tint = StillBlue) } }, modifier = Modifier.clickable { group = "on-repeat"; groupTitle = "On Repeat" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
+                    items(DiscoveryCollection.entries, key = { it.id }) { collection ->
+                        DiscoveryRow(collection, discovery.getValue(collection).size) { group = collection.id; groupTitle = collection.title }
+                    }
+                    item { LibrarySectionTitle("Your playlists") }
+                    if (library.playlists.isEmpty()) item {
+                        TextButton(onClick = { creatingSongs = emptyList(); create = true }, Modifier.padding(horizontal = 4.dp)) { Text("Create a playlist") }
+                    }
+                    items(library.playlists, key = { it.id }) { list -> ListItem(headlineContent = { Text(list.name) }, supportingContent = { val count = list.rules?.let { rules -> library.songs.count { rules.matches(it, library.favorites, lastPlayed) } } ?: list.songs.count(songsById::containsKey); Text("$count ${if(count == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Glyph("queue", null, tint = StillBlue) } }, trailingContent = {
+                        var menu by remember { mutableStateOf(false) }
+                        Box { IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Actions for ${list.name}") }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(text = { Text(if (list.rules == null) "Rename playlist" else "Edit rules") }, onClick = { menu = false; editPlaylist = list })
+                                DropdownMenuItem(text = { Text("Delete playlist") }, onClick = { menu = false; deletePlaylist = list }) }
                         }
-                    }
-                } else
-                LazyColumn(Modifier.weight(1f)) { items(groups.keys.sortedBy { if(tab == 1) groups[it]?.first()?.album else it }, key = { it }) { key ->
-                    val songs = groups.getValue(key); val title = when (tab) { 1 -> songs.first().album; 4 -> songs.first().folderLabel; else -> key }
-                    Row(Modifier.fillMaxWidth().clickable { group = key; groupTitle = title }.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Art(songs.first(), Modifier.size(52.dp)); Column(Modifier.padding(start = 14.dp)) {
-                            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${songs.size} ${if(songs.size == 1) "song" else "songs"}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                        }
-                    }
-                } }
-            }
-            else -> LazyColumn(Modifier.weight(1f)) {
-                item { ListItem(headlineContent = { Text("Favorites") }, supportingContent = { val count = library.songs.count { it.id in library.favorites }; Text("$count ${if(count == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Icon(Icons.Default.Favorite, null, tint = StillBlue) } }, modifier = Modifier.clickable { group = "favorites"; groupTitle = "Favorites" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
-                item { ListItem(headlineContent = { Text("On Repeat") }, supportingContent = { Text("${repeats.size} ${if (repeats.size == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Glyph("repeat", null, tint = StillBlue) } }, modifier = Modifier.clickable { group = "on-repeat"; groupTitle = "On Repeat" }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
-                items(library.playlists, key = { it.id }) { list -> ListItem(headlineContent = { Text(list.name) }, supportingContent = { val count = list.songs.count { id -> library.songs.any { it.id == id } }; Text("$count ${if(count == 1) "song" else "songs"}") }, leadingContent = { CollectionBadge { Glyph("queue", null, tint = StillBlue) } }, trailingContent = {
-                    var menu by remember { mutableStateOf(false) }
-                    Box { IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Actions for ${list.name}") }
-                        DropdownMenu(menu, { menu = false }) { DropdownMenuItem(text = { Text("Delete playlist") }, onClick = { menu = false; deletePlaylist = list }) }
-                    }
-                }, modifier = Modifier.clickable { group = list.id; groupTitle = list.name }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
+                    }, modifier = Modifier.clickable { group = list.id; groupTitle = list.name }, colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) }
+                }
             }
         }
     }
@@ -214,7 +303,8 @@ import androidx.compose.ui.unit.sp
         dismissButton = { TextButton(onClick = { deletePlaylist = null }) { Text("Cancel") } }) }
     details?.let { song -> AlertDialog(onDismissRequest = { details = null }, title = { Text("Song details") }, text = {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-            listOf("Title" to song.title, "Artist" to song.artist, "Album" to song.album, "Album artist" to song.albumArtist,
+            listOf("Title" to song.title, "Artist" to song.artist, "Album" to song.album, "Album artist" to song.albumArtist, "Composer" to song.composer,
+                "Bit rate" to if (song.bitrate > 0) "${song.bitrate / 1000} kbps" else "Unknown",
                 "Format" to song.format, "Duration" to durationText(song.duration), "Sample rate" to if(song.sampleRate > 0) "${song.sampleRate} Hz" else "Unknown",
                 "Bit depth" to if(song.bits > 0) "${song.bits} bit" else "Unknown", "File size" to android.text.format.Formatter.formatFileSize(androidx.compose.ui.platform.LocalContext.current, song.size),
                 "File" to android.net.Uri.decode(song.id)).forEach { (label, value) ->
@@ -241,38 +331,52 @@ import androidx.compose.ui.unit.sp
             }
         }
     }
-    if (create) {
-        var name by rememberSaveable { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { create = false }, containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-                Text("New playlist", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(20.dp))
-                OutlinedTextField(name, { name = it.take(100) }, label = { Text("Name") }, placeholder = { Text("Playlist name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { create = false }, Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) { Text("Cancel") }
-                    Button(onClick = { model.createPlaylist(name, creatingSongs.map { it.id }); create = false }, Modifier.weight(1f), enabled = name.isNotBlank(), shape = RoundedCornerShape(12.dp)) { Text("Create") }
-                }
-            }
-        }
+    if (create) PlaylistEditor(null, creatingSongs.isEmpty(),
+        { name, rules -> model.savePlaylist(name, creatingSongs.map { it.id }, rules) }) { create = false }
+    editPlaylist?.let { playlist ->
+        PlaylistEditor(playlist, false, { name, rules -> model.savePlaylist(name, rules = rules, id = playlist.id) }) { editPlaylist = null }
     }
     playlistSongs?.let { songs -> AlertDialog(onDismissRequest = { playlistSongs = null }, title = { Text("Add ${songs.size} ${if (songs.size == 1) "song" else "songs"} to playlist") }, text = {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
             TextButton(onClick = { creatingSongs = songs; playlistSongs = null; create = true }) { Text("Create a playlist…") }
-            library.playlists.forEach { list -> TextButton(enabled = songs.any { it.id !in list.songs }, onClick = { model.addToPlaylist(list.id, songs.map { it.id }); playlistSongs = null }) { Text(list.name) } }
+            library.playlists.filter { it.rules == null }.forEach { list -> TextButton(enabled = songs.any { it.id !in list.songs }, onClick = { model.addToPlaylist(list.id, songs.map { it.id }); playlistSongs = null }) { Text(list.name) } }
         }
     }, confirmButton = { TextButton(onClick = { playlistSongs = null }) { Text("Close") } }) }
 }
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable private fun SongRow(song: Song, current: Boolean, isFavorite: Boolean, enabled: Boolean, selected: Boolean, selectionCount: Int, select: () -> Unit, play: () -> Unit, playNext: () -> Unit, enqueue: () -> Unit, favorite: () -> Unit, add: () -> Unit, remove: (() -> Unit)?, details: () -> Unit, edit: () -> Unit, delete: () -> Unit) {
+@Composable private fun SongRow(song: Song, current: Boolean, isFavorite: Boolean, enabled: Boolean, selected: Boolean, selectionCount: Int, select: () -> Unit, play: () -> Unit, playNext: () -> Unit, enqueue: () -> Unit, favorite: () -> Unit, add: () -> Unit, remove: (() -> Unit)?, moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, details: () -> Unit, edit: () -> Unit, delete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .10f) else MaterialTheme.colorScheme.background).semantics { this.selected = selected }.combinedClickable(onClick = play, onLongClickLabel = "Select song", onLongClick = select).heightIn(min = 64.dp).padding(start = 16.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (selected) Icon(Icons.Default.Check, "Selected", Modifier.size(44.dp)) else Art(song, Modifier.size(44.dp))
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(song.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if(current) StillBlue else MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(song.artist, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val rowColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        current -> MaterialTheme.colorScheme.surfaceContainer
+        else -> MaterialTheme.colorScheme.background
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(CoverShape).background(rowColor)
+            .semantics {
+                this.selected = selected
+                if (current) stateDescription = "Now playing"
+            }
+            .combinedClickable(onClick = play, onLongClickLabel = "Select song", onLongClick = select)
+            .heightIn(min = 62.dp).padding(end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.padding(horizontal = 4.dp).width(3.dp).height(24.dp).clip(RoundedCornerShape(2.dp))
+            .background(if (current) StillBlue else androidx.compose.ui.graphics.Color.Transparent))
+        if (selected) {
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        } else Art(song, Modifier.size(42.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 11.dp, vertical = 6.dp)) {
+            Text(song.title, style = MaterialTheme.typography.titleMedium,
+                color = if (current) StillBlue else MaterialTheme.colorScheme.onBackground,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(if(song.duration > 0) durationText(song.duration) else "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (song.duration > 0) Text(durationText(song.duration), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Actions for ${song.title}") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -283,68 +387,112 @@ import androidx.compose.ui.unit.sp
                 DropdownMenuItem(text = { Text("Edit tags") }, onClick = { menu = false; edit() })
                 if (selectionCount == 1) DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; details() })
                 if (selectionCount == 1) DropdownMenuItem(text = { Text("Delete song", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; delete() })
+                if (moveUp != null) DropdownMenuItem(text = { Text("Move up in playlist") }, onClick = { moveUp(); menu = false })
+                if (moveDown != null) DropdownMenuItem(text = { Text("Move down in playlist") }, onClick = { moveDown(); menu = false })
                 if(remove != null) DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { remove(); menu = false })
             }
         }
     }
 }
 
+@Composable private fun DiscoveryRow(collection: DiscoveryCollection, count: Int, open: () -> Unit) {
+    ListItem(headlineContent = { Text(collection.title) }, supportingContent = { Text("$count songs") },
+        leadingContent = { CollectionBadge { Glyph("queue", null) } }, modifier = Modifier.clickable(onClick = open),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background))
+}
+
 @Composable private fun CollectionBadge(content: @Composable () -> Unit) {
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface) {
-        Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) { content() }
+    Surface(shape = CoverShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { content() }
     }
 }
 
-private fun greeting(): String = when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
-    in 5..11 -> "Good morning"
-    in 12..17 -> "Good afternoon"
-    else -> "Good evening"
-}
+private val libraryIndex = listOf(0 to "Songs", 1 to "Albums", 2 to "Artists", 3 to "Playlists", 7 to "Browse")
 
-@Composable private fun HomeBrowse(library: Library, listens: List<Listen>, connected: Boolean, open: (Int, String, String) -> Unit, play: (Song) -> Unit) {
-    val recent = remember(listens, library.songs) {
-        val byId = library.songs.associateBy { it.id }
-        listens.sortedByDescending { it.at }.distinctBy { it.id }.mapNotNull { byId[it.id] }.take(12)
-    }
-    val albums = remember(library.songs) { library.songs.distinctBy { it.albumKey }.take(20) }
-    LazyColumn(contentPadding = PaddingValues(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        item {
-            val shortcuts = listOf(Triple(3, "favorites", "Favorites")) + library.playlists.take(1).map { Triple(3, it.id, it.name) } + albums.take(4).map { Triple(1, it.albumKey, it.album) }
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                shortcuts.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { (category, id, title) ->
-                            Row(Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surface).clickable { open(category, id, title) }, verticalAlignment = Alignment.CenterVertically) {
-                                if(category == 1) Art(albums.firstOrNull { it.albumKey == id }, Modifier.size(52.dp))
-                                else Box(Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) { if(id == "favorites") Icon(Icons.Default.Favorite, null, tint = StillBlue) else Glyph("queue", null) }
-                                Text(title, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        if(pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
+@Composable private fun LibraryIndex(selected: Int, open: (Int) -> Unit) {
+    Column {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+            .padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom) {
+            libraryIndex.forEach { (destination, title) ->
+                val active = selected == destination
+                Column(
+                    Modifier.selectable(active, role = Role.Tab) { open(destination) }.heightIn(min = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Text(title, Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (active) StillBlue else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(Modifier.width(20.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+                        .background(if (active) StillBlue else androidx.compose.ui.graphics.Color.Transparent))
                 }
             }
         }
-        item {
-            Text("Recently played", Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmall)
-            if(recent.isEmpty()) Text("Your listening history will appear here.", Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else ArtworkShelf(recent, connected, play)
-        }
-        item {
-            Text("Albums", Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmall)
-            ArtworkShelf(albums, true, { open(1, it.albumKey, it.album) }, albums = true)
-        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
-@Composable private fun ArtworkShelf(songs: List<Song>, enabled: Boolean, open: (Song) -> Unit, albums: Boolean = false) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(songs, key = { it.id }) { song ->
-            Column(Modifier.width(116.dp).clickable(enabled = enabled) { open(song) }) {
-                Art(song, Modifier.size(116.dp))
-                Text(if(albums) song.album else song.title, Modifier.padding(top = 8.dp), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+@Composable private fun CollectionToolbar(
+    count: Int, order: SongSort, descending: Boolean, sortable: Boolean,
+    sort: (SongSort, Boolean) -> Unit, play: (() -> Unit)?
+) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = ScreenGutter, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(songCount(count), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (play != null) IconButton(onClick = play) { Glyph("play", "Play collection", tint = StillBlue) }
+        if (sortable) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { expanded = true }) {
+                    Text(order.label)
+                    Icon(Icons.Default.ArrowDropDown, "Sort songs")
+                }
+                DropdownMenu(expanded, { expanded = false }) {
+                    SongSort.entries.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.label) },
+                            trailingIcon = { if (order == option) Icon(Icons.Default.Check, "Selected") },
+                            onClick = { sort(option, descending); expanded = false })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Reverse order") },
+                        trailingIcon = { if (descending) Icon(Icons.Default.Check, "Selected") },
+                        onClick = { sort(order, !descending); expanded = false })
+                }
             }
         }
     }
 }
+
+@Composable private fun LibrarySectionTitle(title: String) {
+    Text(title, Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable private fun BrowseRow(title: String, icon: String = "art", subtitle: String? = null, song: Song? = null, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(CoverShape).clickable(role = Role.Button, onClick = open)
+        .heightIn(min = 62.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (song != null) Art(song, Modifier.size(44.dp))
+        else CollectionBadge { Glyph(icon, null, tint = StillBlue) }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable private fun EmptyLibrary(addMusic: () -> Unit, enabled: Boolean) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Art(null, Modifier.size(76.dp))
+        Spacer(Modifier.height(18.dp))
+        Text("Add your music", style = MaterialTheme.typography.headlineSmall)
+        Text("Choose a folder with audio files.", Modifier.padding(top = 4.dp, bottom = 20.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(onClick = addMusic, enabled = enabled) { Text("Choose folder") }
+    }
+}
+
+private fun songCount(count: Int) = if (count == 1) "1 song" else "$count songs"
