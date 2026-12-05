@@ -11,7 +11,7 @@ export ANDROID_USER_HOME="$tools_dir/android-user"
 cd "$project_root/android"
 "$tools_dir/gradle-8.11.1/bin/gradle" --offline :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assemblePreview :app:lintPreview "$@"
 mkdir -p "$project_root/build/android"
-cp app/build/outputs/apk/debug/app-debug.apk "$project_root/build/android/Still-Music-0.9.1-debug.apk"
-cp app/build/outputs/apk/preview/app-preview.apk "$project_root/build/android/Still-Music-0.9.1-preview.apk"
-(cd "$project_root/build/android" && shasum -a 256 Still-Music-0.9.1-preview.apk > Still-Music-0.9.1-preview.apk.sha256)
-printf 'APK: %s\n' "$project_root/build/android/Still-Music-0.9.1-preview.apk"
+cp app/build/outputs/apk/debug/app-debug.apk "$project_root/build/android/Still-Music-0.9.2-debug.apk"
+cp app/build/outputs/apk/preview/app-preview.apk "$project_root/build/android/Still-Music-0.9.2-preview.apk"
+(cd "$project_root/build/android" && shasum -a 256 Still-Music-0.9.2-preview.apk > Still-Music-0.9.2-preview.apk.sha256)
+printf 'APK: %s\n' "$project_root/build/android/Still-Music-0.9.2-preview.apk"

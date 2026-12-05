@@ -2,6 +2,8 @@ package com.stillmusic.player
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessingPipeline
+import com.google.common.collect.ImmutableList
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,6 +73,23 @@ class AndroidParityTest {
         assertEquals(flat, process(AudioEffects(enabled = true)))
         assertEquals(listOf<Short>(4000, 4000, 1250, 1250), process(AudioEffects(mono = true)))
         assertEquals(-6f, AudioEffects(enabled = true, bands = eqPresets.getValue("Bass Boost")).gain(44100))
+    }
+
+    @Test fun audioPipelineCanPollBeforeTheFirstPcmPacket() {
+        val pipeline = AudioProcessingPipeline(ImmutableList.of(EffectsProcessor()))
+        pipeline.configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        pipeline.flush()
+
+        // DefaultAudioSink polls for output before passing in the first decoded PCM buffer.
+        assertFalse(pipeline.output.hasRemaining())
+
+        val pcm = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        pcm.putShort(2000).putShort(-1000).flip()
+        pipeline.queueInput(pcm)
+        val output = pipeline.output
+        assertEquals(2000, output.short.toInt())
+        assertEquals(-1000, output.short.toInt())
+        assertFalse(pipeline.output.hasRemaining())
     }
 
     @Test fun waveHeadersCoverBothConventionalAndLargeStreams() {

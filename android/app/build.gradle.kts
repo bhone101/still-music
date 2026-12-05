@@ -10,8 +10,8 @@ android {
         applicationId = "com.stillmusic.player"
         minSdk = 28
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.9.1"
+        versionCode = 18
+        versionName = "0.9.2"
     }
     sourceSets.getByName("main") {
         jniLibs.srcDir(layout.buildDirectory.dir("generated/still-codecs/jniLibs"))

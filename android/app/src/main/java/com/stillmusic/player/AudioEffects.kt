@@ -81,6 +81,9 @@ internal class EffectsProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        // Media3 polls with its shared empty buffer before the first decoded packet.
+        if (!inputBuffer.hasRemaining()) return
+
         val config = settings
         if (applied != config && fadeFrames == 0) applySettings(config)
         val current = checkNotNull(applied)

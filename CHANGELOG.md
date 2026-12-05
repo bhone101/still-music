@@ -1,5 +1,9 @@
 # Changelog
 
+## Android 0.9.2 — preview (2026-12-05)
+
+- Fix an audio pipeline startup error that could stop every song with `ERROR_CODE_FAILED_RUNTIME_CHECK`.
+
 ## Android 0.9.1 — preview (2026-12-05)
 
 - Open directly to Songs, with Albums, Artists, Playlists, Browse and toolbar search. Restyle Now Playing, the mini-player and queue in Still's light and dark palettes.

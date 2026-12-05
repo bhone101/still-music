@@ -1,4 +1,4 @@
-# Still Music for Android — 0.9.1 preview
+# Still Music for Android — 0.9.2 preview
 
 A fresh Kotlin / Jetpack Compose implementation based on the approved Still design.
 This is a local development preview, not a Google Play release. Android 9 or later
@@ -6,7 +6,7 @@ is supported; the current cached toolchain targets Android 15 (API 35).
 
 ## Download
 
-Get the APK and SHA-256 checksum from the [Android 0.9.1 GitHub prerelease](https://github.com/bhone101/still-music/releases/tag/android-v0.9.1).
+Get the APK and SHA-256 checksum from the [Android 0.9.2 GitHub prerelease](https://github.com/bhone101/still-music/releases/tag/android-v0.9.2).
 
 ## Build
 
@@ -40,12 +40,12 @@ or point `STILL_ANDROID_NDK` to your NDK. The script builds the offline FFmpeg
 libraries from the repository archive, assembles both APK variants, and runs JVM
 tests and lint in offline mode.
 
-Install `build/android/Still-Music-0.9.1-preview.apk` from the project root.
+Install `build/android/Still-Music-0.9.2-preview.apk` from the project root.
 The preview has code/resource shrinking enabled and is not debuggable. It uses
 the local development signing key; it is not production signed. Keep that key
 private and unchanged for compatible development updates.
 
-The app uses package ID `com.stillmusic.player`, version code 17, and the same
+The app uses package ID `com.stillmusic.player`, version code 18, and the same
 development signing key and storage as the published Android 0.8 preview. Update in place
 to retain imported folders, playlists, favorites, playback, and settings. The
 older archived implementation used its own library and settings storage.
