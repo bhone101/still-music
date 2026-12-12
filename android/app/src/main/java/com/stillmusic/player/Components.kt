@@ -123,7 +123,7 @@ import androidx.compose.ui.unit.sp
                 }
                 FavoriteButton(favorite, toggleFavorite)
                 FilledTonalIconButton(onClick = play, enabled = state.connected) {
-                    Glyph(if (state.playing) "pause" else "play", if (state.playing) "Pause" else "Play",
+                    Glyph(if (state.showPlay) "play" else "pause", if (state.showPlay) "Play" else "Pause",
                         Modifier.size(20.dp), MaterialTheme.colorScheme.onSecondaryContainer)
                 }
             }

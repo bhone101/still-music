@@ -2,6 +2,18 @@ package com.stillmusic.player
 
 import java.util.Locale
 
+private val searchWhitespace = Regex("\\s+")
+
+internal fun searchSongs(songs: List<Song>, query: String): List<Song> {
+    if (query.isBlank()) return songs
+    val terms = query.trim().split(searchWhitespace)
+    return songs.filter { song ->
+        val metadata = "${song.title} ${song.artist} ${song.album} ${song.albumArtist} " +
+            "${song.composer} ${song.genre} ${song.folderLabel}"
+        terms.all { metadata.contains(it, ignoreCase = true) }
+    }
+}
+
 enum class SongSort(val label: String) {
     Title("Title"), Artist("Artist"), Album("Album"), Duration("Duration"), RecentlyModified("Recently modified"), DateAdded("Date added"), Quality("Quality")
 }

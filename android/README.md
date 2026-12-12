@@ -86,7 +86,7 @@ existing ring artwork mark. See [Android interface](DESIGN.md).
 ## Design and behavior
 
 - Black/white themes with Still blue accents and native system sans-serif text.
-- Home, Search and Library navigation adapted from the supplied Spotify-layout reference; artwork shelves, category cards, collection filters, folder import and manual scan.
+- Songs opens first. The library tabs offer Albums, Artists, Playlists and Browse. The toolbar opens Search and the library menu contains folder import and manual scan.
 - Empty-library Add music action; persistent mini-player with Favorites, Play/Pause and progress. Previous and Next remain in the full player.
 - Artwork and lyrics share the Now Playing panel. Short screens scroll;
   landscape places the panel beside the controls.
@@ -185,9 +185,9 @@ On a phone, test:
 8. Permanent deletion using disposable test audio: warning cancellation, denied
    write permission, successful deletion, unavailable storage and relaunch.
 
-No phone was connected during the initial rebuild. These device checks and an
-exact visual comparison to the PDF remain outstanding. Production signing,
-API 36 migration and store submission are separate work. Android source is
+The 0.9.2 preview has user-confirmed MP3 and FLAC playback. See the
+[device validation record](VALIDATION.md#092-device-validation) for the
+remaining checks. Android source is
 tracked in this repository. APKs, signing keys, SDKs and local build caches are
 not tracked. A Google Play release is separate from this source publication.
 

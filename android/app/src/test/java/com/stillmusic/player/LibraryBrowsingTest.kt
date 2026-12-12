@@ -15,6 +15,17 @@ class LibraryBrowsingTest {
         assertEquals("b", sortedSongs(songs, SongSort.Duration, false).first().id)
         assertEquals("b", sortedSongs(songs, SongSort.RecentlyModified, false).first().id)
     }
+    @Test fun searchCombinesMetadataTermsAndKeepsInputOrder() {
+        val fluid = song("1", "Fluid", "Avery").copy(folder = "Music:Live", composer = "Chen")
+        val flow = song("2", "Flow", "Avery").copy(folder = "Music:Live", composer = "Chen")
+        val studio = song("3", "Fluid", "Avery").copy(folder = "Music:Studio", composer = "Chen")
+        val songs = listOf(flow, studio, fluid)
+
+        assertEquals(listOf(flow, fluid), searchSongs(songs, "chen  LIVE\tavery"))
+        assertEquals(listOf(fluid), searchSongs(songs, "live fluid"))
+        assertEquals(emptyList<Song>(), searchSongs(songs, "live missing"))
+        assertSame(songs, searchSongs(songs, "  "))
+    }
     @Test fun browserPaginationHandlesOverflowAndInvalidRequests() {
         assertEquals(listOf(3, 4), pageItems((0..4).toList(), 1, 3))
         assertEquals(emptyList<Int>(), pageItems(listOf(1), Int.MAX_VALUE, Int.MAX_VALUE))

@@ -88,9 +88,7 @@ import androidx.compose.ui.unit.sp
     val sortedLibrarySongs = remember(library.songs, state.sort, state.descending) { sortedSongs(library.songs, state.sort, state.descending) }
     val query = search.trim()
     val filtered = remember(sortedLibrarySongs, query, searching) {
-        if (!searching || query.isEmpty()) sortedLibrarySongs else sortedLibrarySongs.filter {
-            "${it.title} ${it.artist} ${it.album} ${it.folderLabel} ${it.genre} ${it.composer} ${it.albumArtist}".contains(query, true)
-        }
+        if (searching) searchSongs(sortedLibrarySongs, query) else sortedLibrarySongs
     }
     val panes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
@@ -224,7 +222,7 @@ import androidx.compose.ui.unit.sp
                     val context = androidx.compose.ui.platform.LocalContext.current
                     LaunchedEffect(songs, songListState) {
                         snapshotFlow { songListState.firstVisibleItemIndex }.collectLatest { first ->
-                            songs.drop(first).take(40).forEach { Artwork.load(context, it) }
+                            for (index in first until minOf(first + 40, songs.size)) Artwork.load(context, songs[index])
                         }
                     }
                     if (songs.isNotEmpty()) LazyColumn(Modifier.weight(1f), state = songListState,
@@ -314,12 +312,17 @@ import androidx.compose.ui.unit.sp
     }, confirmButton = { TextButton(onClick = { details = null }) { Text("Close") } }) }
     if(adding && group != null) {
         var query by rememberSaveable { mutableStateOf("") }
+        val matches = remember(library.songs, query) { searchSongs(library.songs, query) }
+        val playlistItems = currentPlaylist?.songs
+        val added = if (group == "favorites") library.favorites else remember(playlistItems) { playlistItems.orEmpty().toSet() }
         ModalBottomSheet(onDismissRequest = { adding = false }) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).imePadding().padding(horizontal = 16.dp)) {
                 Text("Add songs", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 MusicSearch(query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 16.dp))
-                LazyColumn { items(library.songs.filter { query.isBlank() || "${it.title} ${it.artist}".contains(query, true) }, key = { it.id }) { song ->
-                    val alreadyAdded = if(group == "favorites") song.id in library.favorites else library.playlists.firstOrNull { it.id == group }?.songs?.contains(song.id) == true
+                if (matches.isEmpty()) Text(if (query.isBlank()) "No songs in your library" else "No matching music",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyColumn { items(matches, key = { it.id }) { song ->
+                    val alreadyAdded = song.id in added
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Art(song, Modifier.size(48.dp))
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(song.artist, fontSize = 12.sp, maxLines = 1) }

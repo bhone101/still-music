@@ -1,4 +1,12 @@
-# Android 0.7 validation
+# Android validation
+
+## 0.9.2 device validation
+
+- **Confirmed on December 12, 2026:** The user reported successful MP3 and FLAC playback on the 0.9.2 preview. The device model and Android version were unspecified.
+- **Pending:** Screen-off playback and an in-place upgrade that preserves playlists and favorites.
+- **Pending:** Bluetooth and USB output, Android Auto, TalkBack, and the remaining [playback and library checks](#09-playback-and-library-parity).
+
+## 0.7 validation
 
 Automated verification is separate from device evidence. No Android device was
 connected during this implementation, so no phone timings, battery results,

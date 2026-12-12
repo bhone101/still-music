@@ -7,10 +7,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.media3.common.util.Util
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 
 /** RemoteViews keeps the home-screen surface lightweight; the service owns playback. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = update(context)
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,7 +25,7 @@ class PlaybackWidget : AppWidgetProvider() {
             try {
                 val controller = future.get()
                 when (action) {
-                    PLAY -> if (controller.playWhenReady) controller.pause() else { controller.prepare(); controller.play() }
+                    PLAY -> Util.handlePlayPauseButtonAction(controller)
                     PREVIOUS -> if (controller.currentPosition > 3000) controller.seekTo(0) else controller.seekToPreviousMediaItem()
                     NEXT -> controller.seekToNextMediaItem()
                 }

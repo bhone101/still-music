@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
@@ -242,7 +243,11 @@ class PlaybackService : MediaLibraryService() {
                     if (edit != null && !matchesUndo(edit)) discardUndo()
                 }
                 if (changed || events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) savePlayback(changed)
-                if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED) || events.contains(Player.EVENT_IS_PLAYING_CHANGED) || changed) PlaybackWidget.update(this@PlaybackService, player.mediaMetadata.title?.toString(), player.mediaMetadata.artist?.toString(), player.isPlaying)
+                if (changed || events.containsAny(Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+                    PlaybackWidget.update(this@PlaybackService, player.mediaMetadata.title?.toString(),
+                        player.mediaMetadata.artist?.toString(), !Util.shouldShowPlayButton(player))
+                }
             }
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 listenSession = ListenSession()

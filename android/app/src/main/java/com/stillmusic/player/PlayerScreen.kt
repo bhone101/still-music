@@ -25,6 +25,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
@@ -153,8 +155,8 @@ import kotlinx.coroutines.isActive
             value = dragging ?: (state.position.toFloat() / length).coerceIn(0f, 1f),
             onValueChange = { dragging = it },
             onValueChangeFinished = { dragging?.let { player.seek((it * length).toLong()) }; dragging = null },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = state.duration > 0
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Playback position" },
+            enabled = state.connected && state.duration > 0
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
@@ -169,7 +171,7 @@ import kotlinx.coroutines.isActive
             Spacer(Modifier.width(16.dp))
             FilledIconButton(onClick = player::toggle, enabled = state.connected, modifier = Modifier.size(width = 88.dp, height = 56.dp),
                 shape = MaterialTheme.shapes.medium) {
-                Glyph(if (state.playing) "pause" else "play", if (state.playing) "Pause" else "Play",
+                Glyph(if (state.showPlay) "play" else "pause", if (state.showPlay) "Play" else "Pause",
                     Modifier.size(28.dp), MaterialTheme.colorScheme.onPrimary)
             }
             Spacer(Modifier.width(16.dp))

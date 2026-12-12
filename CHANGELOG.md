@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Android
+
+- Keep Play and Pause consistent across Now Playing, the mini-player, and the home-screen widget while audio buffers. Selecting a queue entry can restart playback after a file error.
+- Match search terms across song metadata in the library, playlist song picker, and Android Auto.
+- Improve queue reordering at different display densities and offer only available move actions to screen readers.
+
 ## Android 0.9.2 — preview (2026-12-05)
 
 - Fix an audio pipeline startup error that could stop every song with `ERROR_CODE_FAILED_RUNTIME_CHECK`.

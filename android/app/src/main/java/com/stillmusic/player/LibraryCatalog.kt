@@ -74,7 +74,7 @@ internal open class LibraryCatalog(private val context: Context, private val exe
         val byId = data.songs.associateBy { it.id }
         mediaItems.flatMap { requested ->
             val query = requested.requestMetadata.searchQuery
-            val songs = if (!query.isNullOrBlank()) search(data, query) else listOfNotNull(byId[data.moved[requested.mediaId] ?: requested.mediaId])
+            val songs = if (!query.isNullOrBlank()) searchSongs(data.songs, query) else listOfNotNull(byId[data.moved[requested.mediaId] ?: requested.mediaId])
             songs.map { song -> song.asMediaItem().let { resolved ->
                 resolved.buildUpon().setMediaMetadata(resolved.mediaMetadata.buildUpon().setExtras(
                     requested.mediaMetadata.extras ?: resolved.mediaMetadata.extras).build()).build()
@@ -85,16 +85,16 @@ internal open class LibraryCatalog(private val context: Context, private val exe
         val result = SettableFuture.create<LibraryResult<Void>>()
         executor.execute {
             try {
-                val count = search(library(), query).size
+                val count = searchSongs(library().songs, query).size
                 android.os.Handler(session.player.applicationLooper).post { session.notifySearchResultChanged(browser, query, count, params); result.set(LibraryResult.ofVoid()) }
             } catch (e: Exception) { result.setException(e) }
         }
         return result
     }
     override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = background {
-        LibraryResult.ofItemList(pageItems(search(library(), query).map { it.asMediaItem() }, page, pageSize), params)
+        val matches = searchSongs(library().songs, query)
+        LibraryResult.ofItemList(pageItems(matches, page, pageSize).map { it.asMediaItem() }, params)
     }
-    private fun search(library: Library, query: String) = library.songs.filter { "${it.title} ${it.artist} ${it.album} ${it.composer} ${it.genre} ${it.albumArtist}".contains(query, true) }
     internal fun children(library: Library, id: String): List<MediaItem> = when {
         id == "root" -> listOf(folder("songs", "Songs"), folder("albums", "Albums"), folder("artists", "Artists"), folder("favorites", "Favorites"), folder("on-repeat", "On Repeat"), folder("playlists", "Playlists"), folder("folders", "Folders"), folder("composers", "Composers")) + DiscoveryCollection.entries.map { folder(it.id, it.title) }
         id == "songs" -> library.songs.map { it.asMediaItem() }
