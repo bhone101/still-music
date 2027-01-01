@@ -55,7 +55,7 @@ jobs:
           if (!$app.WaitForExit(30000)) { $app.Kill(); throw "Still did not exit after the smoke test" }
           if ($app.ExitCode) { exit $app.ExitCode }
           if (!(Test-Path $env:STILL_LIBRARY_PATH)) { throw "Still did not persist the test library" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Still-Music-Windows-x64
           path: build/desktop/*.zip
@@ -98,7 +98,7 @@ jobs:
           export STILL_LIBRARY_PATH="$RUNNER_TEMP/still-linux-smoke.json"
           dbus-run-session -- xvfb-run -a env QT_QPA_PLATFORM=xcb timeout 30s still-music --smoke-test
           test -f "$STILL_LIBRARY_PATH"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Still-Music-Linux-${{ matrix.arch }}
           path: build/desktop/*
